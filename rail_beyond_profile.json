@@ -1,0 +1,808 @@
+{
+    "_version": 2,
+    "_note": "Calibrated from real 2560x1440 captures on 2026-11-13 (route map, station 08 detail, character picker, supply station). Logic lives in rail_beyond_task.py; runtime templates live in export/ok_tasks/assets/templates/. Coordinates are fractions of the frame unless stated otherwise.",
+    "calibrated": true,
+    "reference_resolution": [
+        2560,
+        1440
+    ],
+    "keywords": {
+        "route": [
+            "特别路线",
+            "全日路线"
+        ],
+        "team": [
+            "挑战目标",
+            "角色编队",
+            "开始挑战"
+        ],
+        "character_picker": [
+            "角色列表",
+            "预设编队",
+            "队伍1"
+        ],
+        "supply": [
+            "异境补给站",
+            "兑换",
+            "兌换",
+            "兌換",
+            "补给站"
+        ],
+        "battle": [
+            "怪物波次"
+        ],
+        "settlement": [
+            "挑战成功",
+            "挑战结算",
+            "结算"
+        ],
+        "overwrite_dialog": [
+            "确认记录",
+            "是否覆盖",
+            "挑战成绩"
+        ],
+        "cleared": [],
+        "start_button": [
+            "开始挑战"
+        ],
+        "conductor": [
+            "乘务员",
+            "列车员",
+            "浮游小姐"
+        ],
+        "dialog_next": [
+            "去下一站"
+        ],
+        "dialog_exit": [
+            "结束行程"
+        ],
+        "tutorial_popup": [
+            "点击空白区域关闭",
+            "今日不再提示"
+        ],
+        "defeat": [
+            "挑战失败"
+        ],
+        "activity": [
+            "活动",
+            "限时",
+            "环期赠礼",
+            "签到领取奖励"
+        ],
+        "instance_menu": [
+            "继续挑战",
+            "重启当前半场",
+            "重置本关进度"
+        ],
+        "exit_confirm": [
+            "是否退出轨外之境"
+        ],
+        "glossary_popup": [
+            "营业手段",
+            "异象调查",
+            "隶属",
+            "报酬来源"
+        ],
+        "phone_menu": [
+            "商城",
+            "都市大亨",
+            "环期赏令",
+            "猎人等级"
+        ],
+        "guide_page": [
+            "探索指南"
+        ],
+        "_note_conductor": "幽灵号 已从 conductor 移除：副本内列车 UI 自带该字样，12:32 实跑在战斗中被误判成通关界面。",
+        "exit_game_dialog": [
+            "是否确认退出游戏",
+            "确认退出游戏"
+        ]
+    },
+    "patterns": {
+        "station_number_cn": "第([一二三四五六七八九十]{1,3})站",
+        "station_number_digits": "^(0?[1-9]|1[0-2])$",
+        "wave": "怪物波次\\s*([0-9])\\s*/\\s*([0-9])",
+        "remaining_time": "剩余时间[^0-9]*([0-9]{1,3})",
+        "route_stars": "([0-9]{1,2})\\s*/\\s*([0-9]{1,2})"
+    },
+    "chinese_numbers": {
+        "一": 1,
+        "二": 2,
+        "三": 3,
+        "四": 4,
+        "五": 5,
+        "六": 6,
+        "七": 7,
+        "八": 8,
+        "九": 9,
+        "十": 10,
+        "十一": 11,
+        "十二": 12
+    },
+    "zones": {
+        "full": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+        ],
+        "top_left": [
+            0.0,
+            0.0,
+            0.4,
+            0.2
+        ],
+        "top_right": [
+            0.62,
+            0.0,
+            1.0,
+            0.16
+        ],
+        "center": [
+            0.15,
+            0.12,
+            0.92,
+            0.9
+        ],
+        "station_list": [
+            0.84,
+            0.16,
+            0.99,
+            0.87
+        ],
+        "bottom": [
+            0.55,
+            0.85,
+            1.0,
+            1.0
+        ],
+        "team_rows": [
+            0.33,
+            0.45,
+            0.9,
+            0.8
+        ],
+        "charlist_left": [
+            0.0,
+            0.12,
+            0.32,
+            0.92
+        ],
+        "shop_grid": [
+            0.04,
+            0.14,
+            0.68,
+            0.82
+        ],
+        "shop_detail": [
+            0.68,
+            0.15,
+            0.98,
+            0.88
+        ]
+    },
+    "features": {
+        "nav_bullseye": "rb_nav_bullseye",
+        "route_title": "rb_route_title",
+        "conductor": "rb_conductor",
+        "stamp_gold": "rb_stamp_gold",
+        "stamp_grey": "rb_stamp_grey",
+        "progress_seal": "rb_progress_seal",
+        "detail_station": "rb_detail_station",
+        "start_challenge": "rb_start_challenge",
+        "role_button": "rb_role_button",
+        "supply_entry": "rb_supply_ticket",
+        "up_label": "rb_up_label",
+        "down_label": "rb_down_label",
+        "charlist_tab": "rb_charlist_tab",
+        "preset_tab": "rb_preset_tab",
+        "preset_team_1": "rb_preset_team1",
+        "preset_team_2": "rb_preset_team2",
+        "preset_team_3": "rb_preset_team3",
+        "preset_team_4": "rb_preset_team4",
+        "quality_filter": "rb_quality_filter",
+        "shop_title": "rb_shop_title",
+        "shop_up_tab": "rb_shop_up_tab",
+        "shop_down_tab": "rb_shop_down_tab",
+        "currency": "rb_currency",
+        "exchange": "rb_exchange",
+        "close_button": "rb_close_button",
+        "activity_icon": "rb_activity_icon",
+        "guide_hud": "rb_guide_hud",
+        "guide_phone": "rb_guide_phone",
+        "f1_panel": "f1_panel",
+        "stamina_icon": "stamina_icon",
+        "nav_bullseye_b": "rb_nav_bullseye_b"
+    },
+    "conductor_detect": {
+        "_note": "乘务员是自发光亮青色猫头鹰精灵，角度/远近差异很大。主判据用高亮青白颜色团块（跨角度跨尺度），多角度模板仅作兜底；命中后禁止再扫描式转镜头。 交互主判据是官方 find_interac 提示；提示出现即停走连按 F（复用粉爪大劫案模式）。 min_area 5000->2500 (2026-11-14 素材4号图：中距精灵 ~2912px 且 bh135/bw178 过形状门槛，泳池反光最高 bh79 过不了 bh>=120 门槛，降下限安全)。远景层两模式：名牌锚定（站台名牌常显，窗口 ±150/240px）+ 全帧唯一（无名牌时）。素材：clipboard-images 2026-11-14T02-04 五张 + 01:51 副本帧。 2026-11-14 13:20 复盘追加：名牌瓦片 OCR 兜底（全帧 det 漏小字时 3x2 瓦片原生分辨率可读出）；远景多候选加 3 倍主导性规则；外层交互改小地图前进优先 + 90s 总预算，超时退副本兜底。",
+        "blue_min": 175,
+        "green_min": 175,
+        "blue_red_delta": 45,
+        "min_area": 2500,
+        "min_height": 120,
+        "min_width": 95,
+        "aspect_min": 0.35,
+        "aspect_max": 1.2,
+        "edge_top": 0.1,
+        "edge_bottom": 0.9,
+        "edge_side": 0.08,
+        "close_height": 210,
+        "aim_dx": 120,
+        "center_tolerance": 0.08,
+        "templates": [
+            "rb_conductor",
+            "rb_conductor_front",
+            "rb_conductor_left",
+            "rb_conductor_back",
+            "rb_conductor_far",
+            "rb_conductor_talk"
+        ],
+        "interact_seconds": 8,
+        "label_tile_cols": 3,
+        "label_tile_rows": 2
+    },
+    "clicks": {
+        "close_button": [
+            0.949,
+            0.055
+        ],
+        "role_button": [
+            0.709,
+            0.913
+        ],
+        "start_challenge": [
+            0.878,
+            0.913
+        ],
+        "shop_exchange": [
+            0.824,
+            0.935
+        ],
+        "shop_close": [
+            0.955,
+            0.058
+        ],
+        "charlist_tab": [
+            0.088,
+            0.147
+        ],
+        "preset_tab": [
+            0.238,
+            0.147
+        ],
+        "preset_team_1": [
+            0.04,
+            0.205
+        ],
+        "preset_team_2": [
+            0.04,
+            0.372
+        ],
+        "preset_team_3": [
+            0.04,
+            0.542
+        ],
+        "preset_team_4": [
+            0.04,
+            0.71
+        ],
+        "team_up_slots": [
+            [
+                0.5,
+                0.576
+            ],
+            [
+                0.57,
+                0.576
+            ],
+            [
+                0.645,
+                0.576
+            ],
+            [
+                0.719,
+                0.576
+            ]
+        ],
+        "team_down_slots": [
+            [
+                0.5,
+                0.743
+            ],
+            [
+                0.57,
+                0.743
+            ],
+            [
+                0.645,
+                0.743
+            ],
+            [
+                0.719,
+                0.743
+            ]
+        ],
+        "team_up_empty": [
+            0.828,
+            0.576
+        ],
+        "team_down_empty": [
+            0.828,
+            0.743
+        ],
+        "close_dialog": [
+            0.5,
+            0.93
+        ],
+        "tutorial_dont_show": [
+            0.655,
+            0.64
+        ],
+        "tutorial_blank": [
+            0.5,
+            0.8
+        ],
+        "defeat_exit": [
+            0.318,
+            0.742
+        ],
+        "confirm_overwrite": [
+            0.586,
+            0.795
+        ],
+        "cancel_overwrite": [
+            0.412,
+            0.795
+        ],
+        "instance_exit": [
+            0.755,
+            0.44
+        ],
+        "exit_confirm": [
+            0.604,
+            0.659
+        ],
+        "supply_entry_up": [
+            0.842,
+            0.58
+        ],
+        "supply_entry_down": [
+            0.842,
+            0.741
+        ],
+        "shop_use": [
+            0.905,
+            0.941
+        ],
+        "shop_tab_up": [
+            0.444,
+            0.058
+        ],
+        "shop_tab_down": [
+            0.582,
+            0.058
+        ],
+        "glossary_blank": [
+            0.5,
+            0.85
+        ],
+        "activity_icon": [
+            0.8365,
+            0.0427
+        ],
+        "phone_activity": [
+            0.79,
+            0.445
+        ],
+        "f1_domain_entry": [
+            0.0555,
+            0.5625
+        ],
+        "f1_rail_tab": [
+            0.7885,
+            0.1514
+        ],
+        "f1_goto_first": [
+            0.9168,
+            0.291
+        ],
+        "f1_goto_second": [
+            0.9168,
+            0.455
+        ],
+        "exit_game_close": [
+            0.975,
+            0.338
+        ]
+    },
+    "stamp": {
+        "_note": "For a '第X站' text box, examine the seal row just below it. Primary: warm-pixel density. Deciding vote when inconclusive: template match against rb_stamp_gold/rb_stamp_grey (cut 2026-11-14 from real screenshots; gold = station-2 card seal of the 00:04 scan page, grey = station-8 seal of capture/000_t0005.jpg). The panel-bottom dark gradient dims gold seals below the HSV thresholds (21/36 badge proved 1-7 were cleared while 5/6 read grey); TM_CCOEFF_NORMED is robust to that linear dimming. Regenerate via tools/make_stamp_templates.py.",
+        "offset_x": -60,
+        "offset_y": 10,
+        "width": 230,
+        "height": 60,
+        "warm_saturation": 110,
+        "warm_value": 140,
+        "warm_pixels_min": 120,
+        "hue_low": 5,
+        "hue_high": 45,
+        "gold_template": "rb_stamp_gold_2560x1440_2176_659",
+        "grey_template": "rb_stamp_grey_2560x1440_2176_604",
+        "template_threshold": 0.55,
+        "template_pad": 20
+    },
+    "shop": {
+        "_note": "真实 3x6 卡片网格。card_prices 为每张卡价格，第1行多为200、第2行全100、第3行前4张100后2张50。坐标为各卡中心。",
+        "column_x": [
+            0.096,
+            0.199,
+            0.303,
+            0.408,
+            0.512,
+            0.606
+        ],
+        "row_y": [
+            0.25,
+            0.46,
+            0.67
+        ],
+        "card_prices": [
+            [
+                200,
+                200,
+                200,
+                200,
+                200,
+                100
+            ],
+            [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+            ],
+            [
+                100,
+                100,
+                100,
+                100,
+                50,
+                50
+            ]
+        ],
+        "passive_words": [
+            "常态增益"
+        ],
+        "active_words": [
+            "特异激活",
+            "爆发"
+        ]
+    },
+    "inputs": {
+        "_note": "Enemies in the rail instance only spawn after the character walks forward. Hold walk_key for walk_burst seconds per attempt, up to walk_max_seconds. Camera sweep uses relative mouse pixels. conductor_close_width: sprite/label box width treated as 'close enough to press F'.",
+        "walk_key": "w",
+        "walk_burst": 1.0,
+        "walk_max_seconds": 30,
+        "camera_step_dx": 420,
+        "camera_steps": 10,
+        "camera_settle": 0.6,
+        "facing_walk_seconds": 1.2,
+        "facing_tolerance": 0.05,
+        "facing_confirm_delay": 0.4,
+        "facing_max_turns": 12,
+        "facing_scan_dx": 180,
+        "facing_lost_timeout": 4.0,
+        "conductor_close_width": 230
+    },
+    "timings": {
+        "screen_transition": 1.2,
+        "click_settle": 0.35,
+        "between_halves": 3.0,
+        "post_settlement": 1.5,
+        "shop_settle": 0.8,
+        "scan_settle": 1.5
+    },
+    "_calibration_todo": [
+        "乘务员对话选项已标定（去下一站/再次游览/结束行程）",
+        "霜寒环线第 6 站起的完整闭环实跑"
+    ],
+    "feature_anchors": {
+        "rb_route_title": [
+            0.0938,
+            0.0556
+        ],
+        "rb_stamp_gold": [
+            0.8574,
+            0.3028
+        ],
+        "rb_stamp_grey": [
+            0.8574,
+            0.4382
+        ],
+        "rb_station_08_text": [
+            0.8887,
+            0.3854
+        ],
+        "rb_progress_seal": [
+            0.8975,
+            0.2007
+        ],
+        "rb_detail_station": [
+            0.1055,
+            0.2361
+        ],
+        "rb_start_challenge": [
+            0.8799,
+            0.9125
+        ],
+        "rb_role_button": [
+            0.71,
+            0.9125
+        ],
+        "rb_supply_ticket": [
+            0.9412,
+            0.2257
+        ],
+        "rb_up_label": [
+            0.4072,
+            0.5076
+        ],
+        "rb_down_label": [
+            0.3984,
+            0.6694
+        ],
+        "rb_charlist_tab": [
+            0.0879,
+            0.1458
+        ],
+        "rb_preset_tab": [
+            0.2383,
+            0.1458
+        ],
+        "rb_preset_team1": [
+            0.0391,
+            0.2045
+        ],
+        "rb_preset_team2": [
+            0.0391,
+            0.3719
+        ],
+        "rb_preset_team3": [
+            0.0391,
+            0.5406
+        ],
+        "rb_preset_team4": [
+            0.0391,
+            0.7101
+        ],
+        "rb_quality_filter": [
+            0.1016,
+            0.9132
+        ],
+        "rb_shop_title": [
+            0.0791,
+            0.0535
+        ],
+        "rb_shop_up_tab": [
+            0.4455,
+            0.0552
+        ],
+        "rb_shop_down_tab": [
+            0.583,
+            0.0552
+        ],
+        "rb_currency": [
+            0.8506,
+            0.0542
+        ],
+        "rb_exchange": [
+            0.8252,
+            0.9326
+        ],
+        "rb_close_button": [
+            0.9541,
+            0.0594
+        ],
+        "rb_conductor": [
+            0.5361,
+            0.2899
+        ],
+        "rb_conductor_back": [
+            0.5307,
+            0.2951
+        ],
+        "rb_conductor_far": [
+            0.6545,
+            0.3476
+        ],
+        "rb_conductor_talk": [
+            0.5277,
+            0.3535
+        ],
+        "rb_conductor_left": [
+            0.4166,
+            0.3132
+        ],
+        "rb_conductor_front": [
+            0.4168,
+            0.3587
+        ],
+        "rb_activity_icon": [
+            0.8375,
+            0.0431
+        ],
+        "rb_guide_hud": [
+            0.7031,
+            0.0528
+        ],
+        "rb_guide_phone": [
+            0.748,
+            0.4514
+        ],
+        "f1_panel": [
+            0.0171875,
+            0.03333333333333333
+        ]
+    },
+    "feature_tolerance": 0.04,
+    "activity": {
+        "_note": "F4 opens the activity list. Categories live in a scrollable left column; 轨外之境 is near the bottom of the list.",
+        "list_x": 0.083,
+        "list_y": 0.55,
+        "scroll": -4,
+        "max_scrolls": 10,
+        "f4_retries": 3,
+        "icon_feature": "activity_icon",
+        "phone_key": "f5",
+        "phone_activity_xy": [
+            0.79,
+            0.445
+        ]
+    },
+    "waypoint": {
+        "_note": "右键拖动增益: 每像素 dx 使目标标记 x 变化 -0.000646（实机 A/B 标定）",
+        "hsv_low": [
+            80,
+            120,
+            150
+        ],
+        "hsv_high": [
+            100,
+            255,
+            255
+        ],
+        "area_min": 150,
+        "area_max": 2600,
+        "min_size": 14,
+        "max_size": 80,
+        "drag_gain": -0.000646,
+        "y_offset": 0.1,
+        "x_threshold": 0.15,
+        "_marker_note": "靶心导航标记（青色外环+黑环+青色圆芯+白色方向三角）是固定像素尺寸的 UI billboard。415 帧离线标定：真标记灰度 TM_CCOEFF_NORMED 0.81~1.00，最强假阳性（左上 ESC 按钮）0.597，故取 0.78。金色变种同形状会命中，靠中心环色调区分（青色优先）。",
+        "marker_threshold": 0.78,
+        "marker_scales": [
+            1.0,
+            0.9,
+            1.1
+        ],
+        "marker_cyan_hue": [
+            76,
+            106
+        ],
+        "marker_templates": [
+            "nav_bullseye",
+            "nav_bullseye_b"
+        ],
+        "_marker_templates_note": "导航靶心模板列表（按来源关卡各留一张，取最高分）。nav_bullseye = 波池/草地等早期关卡（青环+黑环+青芯+白三角，46x45）；nav_bullseye_b = 终点站/鸭鸭池（同款形状但更亮更小，43x43）。2026-11-14 实测：单用 nav_bullseye 在终点站最高只有 0.735，低于阈值 0.78，整关检测不到。",
+        "marker_downsample": 2,
+        "_marker_downsample_note": "2 = 粗筛用半分辨率（约 20ms/次），命中点再回全分辨率复核。纯半分辨率判定会漏 077/056 两帧（0.73 左右），所以必须复核；复核阈值仍是 marker_threshold=0.78。",
+        "marker_coarse_threshold": 0.65,
+        "arrive_y": 0.84,
+        "_arrive_y_note": "圆环到点判定：靶心标记中心落在屏幕 y>=arrive_y 即认为已踩到圆环、停止前进站定等刷怪。0.80 时约四分之一波次会提前两三步判到点、干等 6 秒（每半场白丢 20~25 秒）；0.84 要求真正踩上再停。前提是同一轮里先见过 y<0.60 的远处标记（_nav_far_seen），否则半场开局原地不动会被误判为已到达。"
+    },
+    "buff_catalog": [
+        {
+            "label": "不买",
+            "words": [],
+            "price": null
+        },
+        {
+            "label": "自动（关键词）",
+            "words": [],
+            "price": null
+        },
+        {
+            "label": "伤害增加｜伤害+20%",
+            "words": [
+                "伤害增加",
+                "伤害提升20%"
+            ],
+            "price": 100
+        },
+        {
+            "label": "攻击力｜攻击+20%",
+            "words": [
+                "攻击力"
+            ],
+            "price": 100
+        },
+        {
+            "label": "防御力｜防御+25%",
+            "words": [
+                "防御力"
+            ],
+            "price": 100
+        },
+        {
+            "label": "生命值｜生命+20%",
+            "words": [
+                "生命值"
+            ],
+            "price": 100
+        },
+        {
+            "label": "暴击率｜暴击率+16%",
+            "words": [
+                "暴击率"
+            ],
+            "price": 100
+        },
+        {
+            "label": "暴击伤害｜暴伤+32%",
+            "words": [
+                "暴击伤害"
+            ],
+            "price": 100
+        },
+        {
+            "label": "倾陷强度｜倾陷+100",
+            "words": [
+                "倾陷强度"
+            ],
+            "price": 100
+        },
+        {
+            "label": "异能环合｜环合增益",
+            "words": [
+                "异能环合"
+            ],
+            "price": 100
+        },
+        {
+            "label": "倾陷增伤｜倾陷目标受伤+",
+            "words": [
+                "造成的伤害提升"
+            ],
+            "price": 100
+        },
+        {
+            "label": "独狼｜单人队伍伤害+",
+            "words": [
+                "仅编入一名角色"
+            ],
+            "price": 100
+        },
+        {
+            "label": "光异能｜光属性+8%",
+            "words": [
+                "光属性"
+            ],
+            "price": 50
+        },
+        {
+            "label": "原质盈涌｜主动·终结能量",
+            "words": [
+                "原质盈涌"
+            ],
+            "price": 200
+        }
+    ],
+    "guide": {
+        "phone_key": "f5",
+        "line": "需索",
+        "_note": "36/36 满星后活动列表不再展示轨外之境，改走探索指南入口。复用官方异象界域实现（BaseNTETask.open_f1_domain_page + PositionMap）：①按 F1 热键开面板（官方 openF1panel），等 f1_panel 模板/标题 OCR；失败再点 HUD 图标（掩码 SQDIFF+OCR F1 标签）、手机第二页。②点官方 domain.entry (0.0555,0.5625)=左侧第4图标，等右上体力图标（官方 stamina_icon，box 0.785-0.814/0.022-0.076）确认子页加载。③点轨外之境页签（OCR 优先，官方间距推算 (0.7885,0.1514) 兜底）。④点对应环线前往（OCR 行标签优先，官方 goto (0.9168,0.291) 兜底）。官方模板 f1_panel/stamina_icon 直接复制自 ok-nte 资产。line=需索(特别路线 12 站) 或 常规(10 站)。 | 2026-11-15 修正：手机第二页路径已废弃——实测 F1 只在主世界有效（世界内 0.0s 就能认出面板），手机开着时 F1 完全无效；手机分页三圆点只是指示器，点它不翻页；PostMessage/SendInput/滚轮都无法翻页；手机右下角「电源」图标=退出游戏（会弹确认框）。现在入口第一步是 _ensure_world_screen 收干净界面再按 F1。"
+    }
+}
