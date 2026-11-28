@@ -27,4 +27,6 @@ gh release create v1.0.0 dist/nte-railbeyond.okscript \
 3. 重新 `python build.py` 并运行 `python tools/validate_plugin.py`。
 4. 提交后创建新 tag 与 Release，上传新的 `dist/nte-railbeyond.okscript`。
 
+当前 `manifest.json` 版本为 `1.0.1`；发布时把上面命令中的 `v1.0.0` 换成 `v1.0.1`。
+
 ok-nte 的 GitHub 安装只扫描 Release 中上传的 `.zip` / `.okscript` 附件，不使用 GitHub 自动生成的源码包。

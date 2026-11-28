@@ -110,17 +110,6 @@ def _patch_combat_detect_uncertain():
 
 _patch_combat_detect_uncertain()
 
-# Built-in characters known to have usable combat routines. Extra user-created
-# characters are picked up from custom_chars/db.json at runtime.
-# Real cn_name values from src/char/*.py (CharRegistry built-ins). Keeping this
-# list accurate matters: the config drop-downs are validated against it.
-BUILTIN_CHARACTERS = [
-    "阿德勒", "明音凛", "白藏", "黑羽", "小吱", "达芙蒂尔",
-    "曳尔沐", "法帝娅", "哈妮娅", "浔", "伊洛伊", "九原",
-    "安魂曲", "薄荷", "娜娜莉", "早雾", "真红", "翳",
-    "残虹", "零", "灵可",
-]
-
 PROFILE_FILENAME = "rail_beyond_profile.json"
 DIALOG_RETURN = "退出到路线图"
 DIALOG_NEXT = "下一关"
@@ -133,9 +122,6 @@ BUFF_MODE_PLAN = "按站指定"
 BUFF_LINES = ("上行线", "下行线")
 BUFF_KIND_PASSIVE = "仅被动"
 BUFF_KIND_ANY = "不限"
-NAV_WAYPOINT = "路标导航"
-NAV_FACING = "纯鼠标对正"
-NAV_BLIND = "盲走前进"
 
 
 class OverwriteBlocked(Exception):
@@ -172,15 +158,12 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
     TASK_NAME = "轨外之境·特别路线"
     DESCRIPTION = "自动完成特别路线 12 站：跳过已通关站、按配置编队、可选买 buff、上下行线各打一场"
 
-    CONF_UP = ["上行线-角色1", "上行线-角色2", "上行线-角色3", "上行线-角色4"]
-    CONF_DOWN = ["下行线-角色1", "下行线-角色2", "下行线-角色3", "下行线-角色4"]
     CONF_BUFF_STATIONS = "购买buff的站"
     CONF_BUFF_PRIORITY = "buff优先级关键词"
     CONF_BUFF_MODE = "buff选择方式"
     CONF_BUFF_PLAN = "各站buff方案"
     CONF_BUFF_TIER = "buff价格档位"
     CONF_BUFF_KIND = "buff类型"
-    CONF_NAV_MODE = "寻路方式"
     CONF_MAX_STATION = "最大站号"
     CONF_FORCE_STATION = "强制站号(0=自动)"
     CONF_ALLOW_OVERWRITE = "允许覆盖已有成绩"
@@ -241,24 +224,15 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self.config = Config(
             "RailBeyondTask", self.default_config, validator=self.validate
         )
-
-    def _character_pool(self):
-        names = list(BUILTIN_CHARACTERS)
-        try:
-            db_path = Path(os.getcwd()) / "custom_chars" / "db.json"
-            data = json.loads(db_path.read_text(encoding="utf-8"))
-            for item in data.get("characters", {}).values():
-                name = item.get("name")
-                if name and name not in names:
-                    names.append(name)
-        except Exception as exc:
-            logger.debug(f"custom_chars/db.json unavailable: {exc}")
-        return names
+        # 旧配置里可能留有已移除的 by_name；统一回退到 keep，避免 GUI 显示
+        # 非法选项并在实战时走到已删除的分支。
+        mode = str(self.config.get(self.CONF_TEAM_MODE, "keep") or "keep").strip()
+        if mode not in ("keep", "preset"):
+            logger.warning(f"[轨外之境] 编队方式 {mode!r} 已移除，回退为 keep")
+            self.config[self.CONF_TEAM_MODE] = "keep"
 
     def _setup_config(self):
-        pool = self._character_pool()
-        defaults = dict(zip(self.CONF_UP, pool[:4]))
-        defaults.update(dict(zip(self.CONF_DOWN, pool[4:8])))
+        defaults = {}
         defaults.update(
             {
                 self.CONF_BUFF_STATIONS: [],
@@ -267,7 +241,6 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 self.CONF_BUFF_PLAN: "",
                 self.CONF_BUFF_TIER: "100",
                 self.CONF_BUFF_KIND: BUFF_KIND_PASSIVE,
-                self.CONF_NAV_MODE: NAV_WAYPOINT,
                 **{
                     self._line_buff_key(n, line): BUFF_AUTO
                     for n in range(1, 13)
@@ -287,8 +260,6 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         )
         self.default_config.update(defaults)
 
-        for key in self.CONF_UP + self.CONF_DOWN:
-            self.config_type[key] = {"type": "drop_down", "options": pool}
         # Dropdown / multi-select options MUST be strings: the GUI translates
         # every option via QCoreApplication.translate(context, key), which
         # raises TypeError for int keys and takes the whole window down.
@@ -329,21 +300,16 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             "type": "drop_down",
             "options": [BUFF_KIND_PASSIVE, BUFF_KIND_ANY],
         }
-        self.config_type[self.CONF_NAV_MODE] = {
-            "type": "drop_down",
-            "options": [NAV_WAYPOINT, NAV_FACING, NAV_BLIND],
-        }
         self.config_type[self.CONF_MAX_STATION] = {"min": 1, "max": 12}
         self.config_type[self.CONF_FORCE_STATION] = {"min": 0, "max": 12}
         self.config_type[self.CONF_TIMEOUT] = {"min": 120, "max": 590}
         self.config_type[self.CONF_RETRY] = {"min": 0, "max": 3}
         self.config_type[self.CONF_TEAM_MODE] = {
             "type": "drop_down",
-            "options": ["keep", "preset", "by_name"],
+            "options": ["keep", "preset"],
             "sub_configs": {
                 "keep": [],
                 "preset": [self.CONF_PRESET_UP, self.CONF_PRESET_DOWN],
-                "by_name": self.CONF_UP + self.CONF_DOWN,
             },
         }
         for key in (self.CONF_PRESET_UP, self.CONF_PRESET_DOWN):
@@ -355,21 +321,18 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
 
         self.config_description.update(
             {
-                self.CONF_UP[0]: "上行线 4 人；与下行线合计 8 人不得重复",
-                self.CONF_DOWN[0]: "下行线 4 人；与上行线合计 8 人不得重复",
                 self.CONF_BUFF_STATIONS: "勾选要买 buff 的站号；勾选后会展开该站上行线/下行线各自的 buff 选择框。全部不勾=全程不买",
                 self.CONF_BUFF_PRIORITY: "逗号分隔的关键词，按优先级挑 buff；匹配卡片名称或效果文字",
                 self.CONF_BUFF_MODE: "不买=全程不进补给站；关键词自动=在上方站号里按关键词挑；按站指定=用下方方案逐站逐线指定",
                 self.CONF_BUFF_PLAN: "（已废弃）保留仅为兼容旧配置文件；请改用「购买buff的站」勾选后展开的站内下拉",
                 self.CONF_BUFF_TIER: "只兑换这个价格的 buff（100 档全是被动增益，脚本无需判断主动技能时机）",
                 self.CONF_BUFF_KIND: "仅被动=排除「特异激活/爆发」主动类；不限=不过滤标签",
-                self.CONF_NAV_MODE: "路标导航=直接复用 ok-nte 异象界域的 walk_to_box/rotate_and_find/middle_click，跟随蓝色圆环或 NNm 距离标记用 WASD 接近（默认）；纯鼠标对正=只用鼠标拖动转视角、转向时不按 WASD；盲走前进=一直按 W",
                 self.CONF_MAX_STATION: "打到第几站结束；特别路线当前为 12 站",
                 self.CONF_FORCE_STATION: "0=自动找首个未通关站；1-12=强制只打该站（用于重打或验证，会覆盖已有成绩）",
                 self.CONF_ALLOW_OVERWRITE: "关闭时检测到「是否覆盖挑战成绩」就停下来，不覆盖已有分数（保护已拿到的印章）",
                 self.CONF_TIMEOUT: "单场战斗上限，须小于游戏内 600 秒硬时限",
                 self.CONF_RETRY: "团灭或识别失败时，同一站最多重试几次",
-                self.CONF_TEAM_MODE: "keep=沿用游戏内已配好的两队(最稳)；preset=一键套用预设队伍1-4；by_name=按上面8个角色名逐个点选(需角色名可见)",
+                self.CONF_TEAM_MODE: "keep=沿用游戏内已配好的两队(最稳)；preset=一键套用预设队伍1-4",
                 self.CONF_PRESET_UP: "preset 模式下，上行线套用第几套预设队伍（游戏内共 1-6 套）",
                 self.CONF_PRESET_DOWN: "preset 模式下，下行线套用第几套预设队伍（游戏内共 1-6 套）",
                 self.CONF_DIALOG_CHOICE: "打完一站后和乘务员对话时选什么：退出到路线图=回到站点列表由脚本挑下一个未通关站（推荐）；下一关=直接继续",
@@ -399,25 +362,6 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             return self.config.get(key, default)
         except Exception:
             return default
-
-    def _validated_teams(self):
-        up = [str(self._conf(key, "") or "").strip() for key in self.CONF_UP]
-        down = [str(self._conf(key, "") or "").strip() for key in self.CONF_DOWN]
-        # The eight role dropdowns are hidden unless 编队方式 = by_name, so
-        # validating them in keep/preset mode would reject a valid setup for
-        # fields the user cannot even see.
-        if str(self._conf(self.CONF_TEAM_MODE, "keep") or "keep") != "by_name":
-            return up, down
-        everyone = up + down
-        if len(everyone) != 8 or any(not name for name in everyone):
-            raise ValueError("请先在任务配置里选满上行线 4 人和下行线 4 人")
-        if len(set(everyone)) != 8:
-            raise ValueError("上下行线角色重复：8 人必须互不重复，每站两队各用一次")
-        pool = set(self._character_pool())
-        unknown = [name for name in everyone if name not in pool]
-        if unknown:
-            raise ValueError(f"以下角色没有可用出招表，自动战斗无法识别: {', '.join(unknown)}")
-        return up, down
 
     def _max_station(self):
         return int(self._conf(self.CONF_MAX_STATION, 12) or 12)
@@ -1526,27 +1470,6 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self.sleep(float(self.profile["timings"].get("screen_transition", 1.2)))
         self._evidence("character_picker_open")
 
-    def _pick_character_by_name(self, name, slot_xy):
-        """Click a target slot, then the character whose name OCR can read."""
-        if slot_xy:
-            self._click_xy(slot_xy, f"slot_for_{name}")
-        if self._dry:
-            return False
-        self.sleep(float(self.profile["timings"].get("screen_transition", 1.2)))
-        settle = float(self.profile["timings"].get("click_settle", 0.35))
-        for _ in range(3):
-            for text, box in self._texts("charlist_left"):
-                if name in text:
-                    self.click_box(box, after_sleep=settle)
-                    return True
-            self.scroll_relative(0.16, 0.6, -3)
-            self.sleep(0.5)
-            self._ocr_cache = None
-        raise RuntimeError(
-            f"角色列表里没找到「{name}」的文字；该界面若只有头像没有名字，"
-            f"请改用 keep / preset 编队方式"
-        )
-
     def _apply_preset(self, slot_xy, preset_number):
         clicks = self.profile.get("clicks", {})
         if slot_xy:
@@ -1557,32 +1480,21 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self._click_feature(key, clicks.get(key), key)
         self.sleep(float(self.profile["timings"].get("screen_transition", 1.2)))
 
-    def _setup_teams(self, up, down):
+    def _setup_teams(self):
         mode = str(self._conf(self.CONF_TEAM_MODE, "keep") or "keep").strip()
+        if mode not in ("keep", "preset"):
+            logger.warning(f"[轨外之境] 未知编队方式 {mode!r}，按 keep 处理")
+            mode = "keep"
         if mode == "keep":
             self._log("编队方式=keep：沿用游戏内已配好的上行线/下行线各 4 人")
-            self._log(f"配置中记录的目标队伍: 上行线={up}, 下行线={down}")
             return
         clicks = self.profile.get("clicks", {})
         self._open_character_picker()
-        if mode == "preset":
-            n_up = int(self._conf(self.CONF_PRESET_UP, 1) or 1)
-            n_down = int(self._conf(self.CONF_PRESET_DOWN, 2) or 2)
-            self._log(f"编队方式=preset：上行线套用队伍{n_up}，下行线套用队伍{n_down}")
-            self._apply_preset(clicks.get("team_up_empty"), n_up)
-            self._apply_preset(clicks.get("team_down_empty"), n_down)
-        elif mode == "by_name":
-            up_slots = clicks.get("team_up_slots", [])
-            down_slots = clicks.get("team_down_slots", [])
-            if len(up_slots) != 4 or len(down_slots) != 4:
-                raise RuntimeError("profile 缺少 team_up_slots / team_down_slots 的 4 个坐标")
-            self._log(f"编队方式=by_name：上行线={up}, 下行线={down}")
-            for name, slot in zip(up, up_slots):
-                self._pick_character_by_name(name, slot)
-            for name, slot in zip(down, down_slots):
-                self._pick_character_by_name(name, slot)
-        else:
-            raise ValueError(f"未知编队方式: {mode}")
+        n_up = int(self._conf(self.CONF_PRESET_UP, 1) or 1)
+        n_down = int(self._conf(self.CONF_PRESET_DOWN, 2) or 2)
+        self._log(f"编队方式=preset：上行线套用队伍{n_up}，下行线套用队伍{n_down}")
+        self._apply_preset(clicks.get("team_up_empty"), n_up)
+        self._apply_preset(clicks.get("team_down_empty"), n_down)
         self._evidence("team_configured")
 
     # ------------------------------------------------------------------ buffs
@@ -2282,143 +2194,6 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             except Exception:
                 pass
 
-    def _confirm_facing(self, tolerance):
-        """WhirlwindTask._confirm_navigation_angle: 到位后隔一帧再确认一次。"""
-        self.sleep(float(self._input("facing_confirm_delay", 0.4)))
-        self.next_frame()
-        self._ocr_cache = None
-        marker = self._read_distance_marker()
-        if marker is None:
-            return False
-        return abs(0.5 - marker[1]) <= tolerance
-
-    @staticmethod
-    def _facing_clamped(last_error, error, enter=0.15):
-        """WhirlwindTask._is_navigation_clamped: 误差变号且都小 = 已收敛。"""
-        if last_error is None or last_error * error >= 0:
-            return False
-        return max(abs(last_error), abs(error)) <= enter
-
-    def _face_waypoint(self, max_steps=8):
-        """Rotate the camera (mouse only) until the marker sits dead ahead."""
-        gain = float(self.profile.get("waypoint", {}).get("drag_gain", -0.000646))
-        tol = float(self._input("facing_tolerance", 0.05))
-        last_error = None
-        self._release_movement_keys()
-        for step in range(max_steps):
-            self.next_frame()
-            self._ocr_cache = None
-            marker = self._read_distance_marker()
-            if marker is None:
-                self._log(f"对正: 第 {step} 步看不到距离标记，停止转向")
-                return step > 0
-            metres, x, _ = marker
-            err = 0.5 - x
-            self._log(f"对正: 目标 {metres}m, x={x:.3f}, 偏差 {err:+.3f}")
-            if abs(err) < tol or self._facing_clamped(last_error, err):
-                return self._confirm_facing(tol)
-            last_error = err
-            # Clamp each drag so overshoot cannot spin us past the target.
-            dx = max(-420.0, min(420.0, err / gain))
-            self._rotate_camera(dx)
-            self.sleep(0.45)
-        return False
-
-    def _walk_by_facing(self, label, limit):
-        """Closed loop: mouse-only camera aiming, then a short W tap.
-
-        Rules (per user): rotate the camera ONLY with the mouse and never hold
-        any WASD key while turning; once the objective marker is confirmed dead
-        ahead, tap W for a short stretch; release W, re-aim, repeat. Both the
-        per-frame error feedback and the clamp/confirm/release helpers are the
-        official ok-nte navigation pattern (see the note above).
-        """
-        deadline = time.time() + limit
-        key = str(self.profile.get("inputs", {}).get("walk_key", "w"))
-        gain = float(self.profile.get("waypoint", {}).get("drag_gain", -0.000646))
-        tol = float(self._input("facing_tolerance", 0.05))
-        step_seconds = float(self._input("facing_walk_seconds", 1.2))
-        max_turns = int(self._input("facing_max_turns", 12))
-        scan_dx = float(self._input("facing_scan_dx", 180))
-        lost_timeout = float(self._input("facing_lost_timeout", 4.0))
-        last_error = None
-        lost_since = None
-        confirm_misses = 0
-        rounds = 0
-        turns = 0
-        self._release_movement_keys()
-        while time.time() < deadline:
-            self.next_frame()
-            self._ocr_cache = None
-            if self._is_in_combat():
-                self._log(f"{label}: 已刷出敌人（第 {rounds} 轮对正后）")
-                return True
-            if self._has("defeat") or self._has("overwrite_dialog"):
-                self._log(f"{label}: 界面已结束，停止对正前进")
-                return False
-            marker = self._read_distance_marker()
-            if marker is None:
-                # MovementMixin.rotate_and_find: 目标丢失 -> middle_click()
-                # 复位镜头 + 有限次纯鼠标扫描。全程不按任何 WASD。
-                now = time.time()
-                if lost_since is None:
-                    lost_since = now
-                elif now - lost_since > lost_timeout:
-                    self._log(f"{label}: 标记持续丢失，退出对正闭环")
-                    return False
-                self._release_movement_keys()
-                if not self._dry:
-                    self.click(key="middle", after_sleep=0.2)
-                self._log(f"{label}: 标记不可见，复位镜头后纯鼠标扫描（第 {turns + 1} 次）")
-                self._rotate_camera(scan_dx)
-                self.sleep(0.4)
-                turns += 1
-                last_error = None
-                if turns > max_turns * 2:
-                    self._log(f"{label}: 扫描一圈仍无标记，退出对正闭环")
-                    return False
-                continue
-            lost_since = None
-            metres, x, _ = marker
-            err = 0.5 - x
-            if abs(err) >= tol and not self._facing_clamped(last_error, err):
-                # Pure camera rotation: no movement key is held here.
-                self._release_movement_keys()
-                dx = max(-420.0, min(420.0, err / gain))
-                self._log(f"{label}: {metres}m x={x:.3f} 偏差{err:+.3f} → 鼠标转视角")
-                self._rotate_camera(dx)
-                self.sleep(0.35)
-                last_error = err
-                turns += 1
-                if turns > max_turns:
-                    self._log(f"{label}: 连续 {turns} 次微调未收敛，停止空转")
-                    return False
-                continue
-            # WhirlwindTask._confirm_navigation_angle: 到位后二次读帧确认。
-            if not self._confirm_facing(tol):
-                confirm_misses += 1
-                last_error = None
-                if confirm_misses >= 3:
-                    confirm_misses = 0
-                    if not self._dry:
-                        self.click(key="middle", after_sleep=0.2)
-                    self._rotate_camera(scan_dx)
-                continue
-            confirm_misses = 0
-            # Confirmed dead ahead: W only, no camera motion during the tap.
-            self._log(f"{label}: {metres}m 已确认正对 (x={x:.3f}) → 按 W {step_seconds:.1f}s")
-            self.send_key_down(key)
-            try:
-                self.sleep(step_seconds)
-            finally:
-                self.send_key_up(key)
-            rounds += 1
-            turns = 0
-            last_error = None
-            self.sleep(0.2)
-        self._log(f"{label}: 对正闭环 {rounds} 轮后超时（{limit:.0f}s）")
-        return False
-
     def _wave_counter(self):
         """解析怪物波次 HUD 的 (当前, 总数)；读不到返回 None。"""
         pattern = self._pattern("wave")
@@ -2954,19 +2729,13 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         return self._advance_until_combat(label, limit)
 
     def _seek_spawn(self, label, limit=None):
-        """Reach the next spawn point; default is the official ok-nte loop."""
+        """Reach the next spawn point via the official ok-nte navigation loop."""
         limit = float(limit) if limit else self._input("walk_max_seconds", 30)
         if self._dry:
-            return self._advance_until_combat(label, limit)
-        mode = str(self._conf(self.CONF_NAV_MODE, NAV_WAYPOINT) or "")
-        if mode == NAV_BLIND:
             return self._advance_until_combat(label, limit)
         hud = self._hud_waypoint()
         if hud is not None:
             self._log(f"{label}: 检测到屏外目标指示器 ({hud[0]:.2f},{hud[1]:.2f})")
-        if mode == NAV_FACING:
-            self._ocr_cache = None
-            return self._walk_by_facing(label, limit)
         return self._walk_to_spawn_official(label, limit)
 
     def _frame_signature(self):
@@ -4421,7 +4190,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 return True
         return False
 
-    def _run_station(self, number, up, down, team_open=False):
+    def _run_station(self, number, team_open=False):
         self._log(f"==== 第 {number} 站 ====")
         try:
             self.info["当前站"] = number
@@ -4436,7 +4205,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             self._select_station(number)
         self._handle_overwrite_dialog()
         if self._state() == "team":
-            self._setup_teams(up, down)
+            self._setup_teams()
         self._buy_buffs(number)
         self._start_challenge()
 
@@ -5250,7 +5019,6 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         return False
 
     def _do_run(self):
-        up, down = self._validated_teams()
         retries = int(self._conf(self.CONF_RETRY, 2) or 0)
         max_station = self._max_station()
         forced = int(self._conf(self.CONF_FORCE_STATION, 0) or 0)
@@ -5260,7 +5028,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 return
             if forced:
                 self._log(f"强制站号={forced}：本次只打第 {forced} 站")
-                success = self._run_station(forced, up, down)
+                success = self._run_station(forced)
                 self._write_report(
                     {
                         "mode": "live_forced",
@@ -5312,7 +5080,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 success = False
                 for attempt in range(retries + 1):
                     try:
-                        success = self._run_station(number, up, down, team_open=team_open)
+                        success = self._run_station(number, team_open=team_open)
                     except OverwriteBlocked:
                         raise
                     except Exception as exc:
@@ -5420,11 +5188,6 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self._dry = bool(self._conf(self.CONF_DRY_RUN, True))
         self._warn_small_window()
         calibrated = bool(self.profile.get("calibrated"))
-        try:
-            self._validated_teams()
-        except ValueError as exc:
-            self._write_report({"mode": "config_error", "error": str(exc)})
-            raise
 
         if self._dry or not calibrated:
             # Observation never needs input activation, so it deliberately
@@ -5438,7 +5201,6 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             f"实战模式: 编队方式={self._conf(self.CONF_TEAM_MODE, 'keep')}, "
             f"上限={self._max_station()} 站, "
             f"buff站={sorted(self._buff_stations()) or '不买'}/{self._conf(self.CONF_BUFF_TIER)}/{self._conf(self.CONF_BUFF_KIND)}, "
-            f"寻路={self._conf(self.CONF_NAV_MODE)}, "
             f"对话选择={self._conf(self.CONF_DIALOG_CHOICE, DIALOG_RETURN)}"
         )
 

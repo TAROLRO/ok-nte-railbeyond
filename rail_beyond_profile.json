@@ -489,12 +489,6 @@
         "camera_step_dx": 420,
         "camera_steps": 10,
         "camera_settle": 0.6,
-        "facing_walk_seconds": 1.2,
-        "facing_tolerance": 0.05,
-        "facing_confirm_delay": 0.4,
-        "facing_max_turns": 12,
-        "facing_scan_dx": 180,
-        "facing_lost_timeout": 4.0,
         "conductor_close_width": 230
     },
     "timings": {
