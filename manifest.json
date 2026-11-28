@@ -1,7 +1,7 @@
 {
   "file_name": "nte-railbeyond",
   "script_name": "轨外之境·特别路线（12站自动挑战）",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "tasks": [
     ["rail_beyond_task", "RailBeyondTask"]
   ],

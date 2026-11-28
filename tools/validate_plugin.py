@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import types
 import zipfile
 from pathlib import Path
@@ -139,6 +140,27 @@ def check_shim():
     assert adapted["stamp"]["gold_template"] == "rb_stamp_gold_2560x1440_2176_659"
     assert adapted["stamp"]["grey_template"] == "rb_stamp_grey_2560x1440_2176_604"
     print("SHIM_OK: feature names prefixed; stamp filenames left untouched")
+
+    # Buff tier filtering and the fixed 20s active-buff trigger.
+    task.profile = adapted
+    task._dry = True
+    task.log_info = lambda *a, **k: None
+    task.log_warning = lambda *a, **k: None
+    task.log_error = lambda *a, **k: None
+    labels_50 = task._buff_labels("50")
+    labels_200 = task._buff_labels("200")
+    assert "轨外谐音-暴击伤害｜暴伤+16%" in labels_50
+    assert "轨外谐音-攻击力｜攻击+8%" in labels_50
+    assert "同调重启｜主动·重置变轨技能冷却" in labels_200
+    assert "同调重启｜主动·重置变轨技能冷却" not in labels_50
+    assert "buff类型" not in (ROOT / "rail_beyond_task.py").read_text(encoding="utf-8")
+
+    task._active_buff_armed = True
+    task._active_buff_fired = False
+    assert task._maybe_activate_active_buff(time.time() - 19) is False
+    assert task._maybe_activate_active_buff(time.time() - 21) is True
+    assert task._maybe_activate_active_buff(time.time() - 25) is False
+    print("BUFF_OK: tier-filtered labels and one-shot 20s X trigger")
 
 
 def main():

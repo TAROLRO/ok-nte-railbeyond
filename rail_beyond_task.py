@@ -120,8 +120,7 @@ BUFF_MODE_OFF = "不买"
 BUFF_MODE_KEYWORD = "关键词自动"
 BUFF_MODE_PLAN = "按站指定"
 BUFF_LINES = ("上行线", "下行线")
-BUFF_KIND_PASSIVE = "仅被动"
-BUFF_KIND_ANY = "不限"
+BUFF_TIERS = ("50", "100", "200", "不限")
 
 
 class OverwriteBlocked(Exception):
@@ -163,7 +162,6 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
     CONF_BUFF_MODE = "buff选择方式"
     CONF_BUFF_PLAN = "各站buff方案"
     CONF_BUFF_TIER = "buff价格档位"
-    CONF_BUFF_KIND = "buff类型"
     CONF_MAX_STATION = "最大站号"
     CONF_FORCE_STATION = "强制站号(0=自动)"
     CONF_ALLOW_OVERWRITE = "允许覆盖已有成绩"
@@ -240,11 +238,11 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 self.CONF_BUFF_MODE: BUFF_MODE_KEYWORD,
                 self.CONF_BUFF_PLAN: "",
                 self.CONF_BUFF_TIER: "100",
-                self.CONF_BUFF_KIND: BUFF_KIND_PASSIVE,
                 **{
-                    self._line_buff_key(n, line): BUFF_AUTO
-                    for n in range(1, 13)
+                    self._line_buff_key(number, line, tier): BUFF_AUTO
+                    for number in range(1, 13)
                     for line in BUFF_LINES
+                    for tier in BUFF_TIERS
                 },
                 self.CONF_MAX_STATION: 12,
                 self.CONF_FORCE_STATION: 0,
@@ -266,7 +264,9 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         station_numbers = [str(number) for number in range(1, 13)]
         line_buff_rules = {
             number: [
-                self._line_buff_key(int(number), line) for line in BUFF_LINES
+                self._line_buff_key(int(number), line, tier)
+                for line in BUFF_LINES
+                for tier in BUFF_TIERS
             ]
             for number in station_numbers
         }
@@ -280,10 +280,11 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         }
         for number in range(1, 13):
             for line in BUFF_LINES:
-                self.config_type[self._line_buff_key(number, line)] = {
-                    "type": "drop_down",
-                    "options": self._buff_labels(),
-                }
+                for tier in BUFF_TIERS:
+                    self.config_type[self._line_buff_key(number, line, tier)] = {
+                        "type": "drop_down",
+                        "options": self._buff_labels(tier),
+                    }
         # Superseded by the per-station dropdowns. Keep the keys so existing
         # config files still load, but hide them from the GUI.
         self.config_type[self.CONF_BUFF_MODE] = {
@@ -294,11 +295,15 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self.config_type[self.CONF_BUFF_PLAN] = {"hidden": True}
         self.config_type[self.CONF_BUFF_TIER] = {
             "type": "drop_down",
-            "options": ["100", "50", "200", "不限"],
-        }
-        self.config_type[self.CONF_BUFF_KIND] = {
-            "type": "drop_down",
-            "options": [BUFF_KIND_PASSIVE, BUFF_KIND_ANY],
+            "options": list(BUFF_TIERS),
+            "sub_configs": {
+                tier: [
+                    self._line_buff_key(number, line, tier)
+                    for number in range(1, 13)
+                    for line in BUFF_LINES
+                ]
+                for tier in BUFF_TIERS
+            },
         }
         self.config_type[self.CONF_MAX_STATION] = {"min": 1, "max": 12}
         self.config_type[self.CONF_FORCE_STATION] = {"min": 0, "max": 12}
@@ -325,37 +330,48 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 self.CONF_BUFF_PRIORITY: "逗号分隔的关键词，按优先级挑 buff；匹配卡片名称或效果文字",
                 self.CONF_BUFF_MODE: "不买=全程不进补给站；关键词自动=在上方站号里按关键词挑；按站指定=用下方方案逐站逐线指定",
                 self.CONF_BUFF_PLAN: "（已废弃）保留仅为兼容旧配置文件；请改用「购买buff的站」勾选后展开的站内下拉",
-                self.CONF_BUFF_TIER: "只兑换这个价格的 buff（100 档全是被动增益，脚本无需判断主动技能时机）",
-                self.CONF_BUFF_KIND: "仅被动=排除「特异激活/爆发」主动类；不限=不过滤标签",
+                self.CONF_BUFF_TIER: "50=全被动小增益；100/200=更强增益（200 含主动 buff）；不限=全部档位。下方每站 buff 下拉只显示当前档位的选项",
                 self.CONF_MAX_STATION: "打到第几站结束；特别路线当前为 12 站",
                 self.CONF_FORCE_STATION: "0=自动找首个未通关站；1-12=强制只打该站（用于重打或验证，会覆盖已有成绩）",
                 self.CONF_ALLOW_OVERWRITE: "关闭时检测到「是否覆盖挑战成绩」就停下来，不覆盖已有分数（保护已拿到的印章）",
                 self.CONF_TIMEOUT: "单场战斗上限，须小于游戏内 600 秒硬时限",
                 self.CONF_RETRY: "团灭或识别失败时，同一站最多重试几次",
-                self.CONF_TEAM_MODE: "keep=沿用游戏内已配好的两队(最稳)；preset=一键套用预设队伍1-4",
+                self.CONF_TEAM_MODE: "keep=沿用游戏内已配好的两队(最稳)；preset=一键套用预设队伍1-6",
                 self.CONF_PRESET_UP: "preset 模式下，上行线套用第几套预设队伍（游戏内共 1-6 套）",
                 self.CONF_PRESET_DOWN: "preset 模式下，下行线套用第几套预设队伍（游戏内共 1-6 套）",
                 self.CONF_DIALOG_CHOICE: "打完一站后和乘务员对话时选什么：退出到路线图=回到站点列表由脚本挑下一个未通关站（推荐）；下一关=直接继续",
                 self.CONF_DRY_RUN: "开启时只截图/OCR/写报告，不点击、不买 buff、不进战斗；界面标定完成后关闭",
                 **{
-                    self._line_buff_key(n, line):
-                        f"第 {n} 站 {line}：不买=跳过；自动（关键词）=按上方优先级挑；其余=精确指定该 buff"
+                    self._line_buff_key(n, line, tier):
+                        f"第 {n} 站 {line}（{tier} 档）：不买=跳过；自动（关键词）=按上方优先级挑；其余=精确指定该 buff"
                     for n in range(1, 13)
                     for line in BUFF_LINES
+                    for tier in BUFF_TIERS
                 },
             }
         )
 
     @staticmethod
-    def _line_buff_key(number, line):
-        return f"第{number}站-{line}buff"
+    def _line_buff_key(number, line, tier=None):
+        suffix = "" if tier is None else f"_{tier}"
+        return f"第{number}站-{line}buff{suffix}"
 
     def _buff_catalog(self):
         return list(self.profile.get("buff_catalog") or [])
 
-    def _buff_labels(self):
-        labels = [item.get("label") for item in self._buff_catalog() if item.get("label")]
-        return labels or [BUFF_NONE, BUFF_AUTO]
+    def _buff_labels(self, tier=None):
+        labels = [BUFF_NONE, BUFF_AUTO]
+        for item in self._buff_catalog():
+            label = item.get("label")
+            if not label or label in labels:
+                continue
+            prices = item.get("prices") or (
+                [item["price"]] if item.get("price") else []
+            )
+            if tier and tier != "不限" and int(tier) not in prices:
+                continue
+            labels.append(label)
+        return labels
 
     def _conf(self, key, default=None):
         try:
@@ -1516,17 +1532,26 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         fallback = self._buff_priority() or [""]
         choices = {}
         for line in BUFF_LINES:
+            tier = str(self._conf(self.CONF_BUFF_TIER, "100") or "100")
             label = str(
-                self._conf(self._line_buff_key(number, line), BUFF_AUTO) or BUFF_AUTO
+                self._conf(self._line_buff_key(number, line, tier), BUFF_AUTO) or BUFF_AUTO
             )
             if label == BUFF_NONE:
                 choices[line] = None
                 continue
             entry = self._catalog_entry(label)
             if entry is None or not entry.get("words"):
-                choices[line] = (list(fallback), None)
+                choices[line] = (list(fallback), None, False)
                 continue
-            choices[line] = (list(entry["words"]), entry.get("price"))
+            prices = entry.get("prices") or (
+                [entry["price"]] if entry.get("price") else []
+            )
+            price = next(
+                (p for p in prices if tier == "不限" or str(p) == tier), None
+            )
+            choices[line] = (
+                list(entry["words"]), price, entry.get("kind") == "active"
+            )
         return choices
 
     def _buff_price(self, text):
@@ -1559,18 +1584,9 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 candidates.append((price, col_x, row_y))
         return candidates
 
-    def _buff_detail_ok(self, detail, words, kind_override=None):
-        """Check a card detail against type filter and keyword priority."""
+    def _buff_detail_ok(self, detail, words):
+        """Score a card detail by keyword priority."""
         if not detail.strip():
-            return 0
-        kind = str(
-            kind_override
-            or self._conf(self.CONF_BUFF_KIND, BUFF_KIND_PASSIVE)
-            or BUFF_KIND_PASSIVE
-        )
-        if kind == BUFF_KIND_PASSIVE and (
-            "特异激活" in detail or "爆发" in detail
-        ):
             return 0
         if not words:
             return 1
@@ -1579,12 +1595,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 return len(words) - index
         return 0
 
-    def _buy_buff_for_line(self, line, words, price_override, clicks, timings):
-        # An explicit catalog pick must win over the global tier/type filters,
-        # otherwise selecting e.g. a 200-tier active buff would silently buy
-        # nothing. Global filters still apply to 自动（关键词）.
-        explicit = price_override is not None
-        kind_override = BUFF_KIND_ANY if explicit else None
+    def _buy_buff_for_line(self, line, words, price_override, active, clicks, timings):
         """Select + exchange + equip one buff on the current shop tab.
 
         The + slot that opened the shop already selects the matching 上行线 /
@@ -1598,7 +1609,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             self.sleep(settle)
             self._ocr_cache = None
             detail = self._joined("shop_detail")
-            score = self._buff_detail_ok(detail, words, kind_override)
+            score = self._buff_detail_ok(detail, words)
             if score and (best is None or score > best[0]):
                 best = (score, price, col_x, row_y, detail)
             if score == len(words or [""]):
@@ -1620,6 +1631,24 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self.sleep(settle)
         self._ocr_cache = None
         self._evidence(f"buff_{line}")
+        if active:
+            self._active_buff_armed = True
+            self._log(f"{line}: 已装备主动 buff，进入战斗 20s 后按 X 激活")
+        return True
+
+    def _maybe_activate_active_buff(self, combat_started_at):
+        """Press X once, 20s into combat, when an active buff was equipped."""
+        if not getattr(self, "_active_buff_armed", False):
+            return False
+        if getattr(self, "_active_buff_fired", False):
+            return False
+        if combat_started_at is None or time.time() - combat_started_at < 20:
+            return False
+        self._active_buff_fired = True
+        self._log("进入战斗 20s：按 X 激活主动 buff")
+        if not self._dry:
+            self.send_key("x", after_sleep=0.6)
+            self._evidence("active_buff_x")
         return True
 
     def _wait_for_supply(self, seconds=6.0):
@@ -1662,6 +1691,8 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         return False
 
     def _buy_buffs(self, number):
+        self._active_buff_armed = False
+        self._active_buff_fired = False
         choices = self._buff_choices(number)
         if not choices or self._dry:
             return
@@ -1677,14 +1708,14 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             if choice is None:
                 self._log(f"{line}: 按配置不买")
                 continue
-            words, price_override = choice
+            words, price_override, active = choice
             entry = clicks.get(
                 "supply_entry_up" if line == "上行线" else "supply_entry_down"
             )
             if not self._open_supply_for_line(line, entry, clicks, timings):
                 self._log(f"{line}: 补给站打开失败，跳过该线")
                 continue
-            self._buy_buff_for_line(line, words, price_override, clicks, timings)
+            self._buy_buff_for_line(line, words, price_override, active, clicks, timings)
             self._click_xy(close_xy, "close_supply")
             self.sleep(transition)
             self._ocr_cache = None
@@ -2978,6 +3009,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         empty_walks = 0
         combat_seen = False
         started = time.time()
+        combat_started_at = None
         # 半场级状态：本半场是否真的打过（`_wave_done` 用它排除「开局 1/1」），
         # 以及脱战静默起点（滞回用）。每次进半场都复位。
         self._half_combat_seen = False
@@ -3035,6 +3067,9 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 continue
             if in_fight:
                 empty_walks = 0
+                if combat_started_at is None:
+                    combat_started_at = time.time()
+                self._maybe_activate_active_buff(combat_started_at)
                 remaining = max(20, int(deadline - time.time()))
                 if self._combat_evidence():
                     self._combat_stale = 0
@@ -5200,7 +5235,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self._log(
             f"实战模式: 编队方式={self._conf(self.CONF_TEAM_MODE, 'keep')}, "
             f"上限={self._max_station()} 站, "
-            f"buff站={sorted(self._buff_stations()) or '不买'}/{self._conf(self.CONF_BUFF_TIER)}/{self._conf(self.CONF_BUFF_KIND)}, "
+            f"buff站={sorted(self._buff_stations()) or '不买'}/{self._conf(self.CONF_BUFF_TIER)}, "
             f"对话选择={self._conf(self.CONF_DIALOG_CHOICE, DIALOG_RETURN)}"
         )
 
