@@ -3192,8 +3192,15 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 return box
         return None
 
-    def _conductor_sprite_box(self, include_templates=True):
+    def _conductor_sprite_box(self, include_templates=True, anchor=None):
         """Find the cyan owl sprite by colour, with multi-angle templates as backup.
+
+        2026-12-11：尺寸门槛分严格/宽松两档。严格档沿用历史标定
+        (95x120)，保证无锚定时的防误报能力（天光柱/HUD 竖条）；宽松档
+        (70x85) 只在传入 anchor（名牌框或上一个锁定点）时启用，并要求
+        候选中心落在锚定窗口内。12-11 第 11 站真 sprite 实测 82x99，
+        两档设计让它能被近景层直接命中，同时不把背景亮物放进来。
+
 
         旧实现只认 OCR 名字标签；标签被遮挡、离得远变小时就判「没找到」并
         继续转镜头，即使精灵明明在画面里。精灵是自发光亮青白，实跑截图
@@ -3226,14 +3233,19 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
         )
         min_area = float(cfg.get("min_area", 5000))
-        min_height = float(cfg.get("min_height", 120))
-        # 左上角的波次 HUD 也会产生亮青小团块；精灵最窄的远景样本是 107px，
-        # 加 95px 下限可把这类竖条文字排除掉。
-        min_width = float(cfg.get("min_width", 95))
+        # 严格档：无锚定时沿用历史标定，防天光柱/HUD 竖条误锁。
+        strict_height = float(cfg.get("min_height", 120))
+        strict_width = float(cfg.get("min_width", 95))
+        # 宽松档：只在有锚定（名牌框 / 上一个锁定点）时启用。
+        min_height = float(cfg.get("relaxed_min_height", 85))
+        min_width = float(cfg.get("relaxed_min_width", 70))
         max_width = float(cfg.get("max_width", 280))
         max_height = float(cfg.get("max_height", 300))
         a_min = float(cfg.get("aspect_min", 0.35))
         a_max = float(cfg.get("aspect_max", 1.2))
+        if anchor is None:
+            min_height, min_width = strict_height, strict_width
+        scale = width / 2560.0
         best = None
         for contour in contours:
             area = cv2.contourArea(contour)
@@ -3247,6 +3259,19 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             if box_w > max_width or box_h > max_height:
                 continue
             if not (a_min <= box_w / max(1, box_h) <= a_max):
+                continue
+            relaxed = box_w < strict_width or box_h < strict_height
+            if relaxed and anchor is not None:
+                # 名牌锚定窗口：中心 ±150px、y 在 [-170, +240]px。
+                # anchor 为 (中心x, 底边y)。下界 240 来自远景层名牌锚定
+                # （名牌在精灵上方）；上界放到 -170 是为了兼容「锚点来自
+                # 上一个锁定精灵框」的情形——此时新候选与锚点几乎同高。
+                if abs(x + box_w / 2 - anchor[0]) > 150 * scale:
+                    continue
+                if not (-170 * scale <= y - anchor[1] <= 240 * scale):
+                    continue
+            elif relaxed:
+                # 无锚定的小候选一律拒绝：这是 11-28 天光柱误锁的防线。
                 continue
             if best is None or area > best[0]:
                 best = (area, x, y, box_w, box_h)
@@ -3415,8 +3440,17 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         return (delta, dist)
 
     def _minimap_turn_towards(self, max_seconds=10, align_deg=22.0):
-        """异常防护包装：迭代转向的任何 bug 都不允许击穿任务。"""
+        """异常防护包装：迭代转向的任何 bug 都不允许击穿任务。
+
+        2026-12-11：`conductor_detect.use_minimap=False` 时直接跳过。轨外之境
+        通关帧实测 5/5 小地图粉色气泡掩膜为空，全天 0 次成功 / 6 次失败，
+        每站还白跑一次标定探针（右键拖动 240px + 0.7s 等待）。这里保留开关
+        而非删除代码，其他玩法/后续素材可随时打开。
+        """
         if self._dry:
+            return False
+        cfg = self.profile.get("conductor_detect", {}) or {}
+        if cfg.get("use_minimap", True) is False:
             return False
         try:
             return self._minimap_turn_towards_impl(max_seconds, align_deg)
@@ -3771,19 +3805,38 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         dy = (again.y + again.height / 2) - (box.y + box.height / 2)
         return abs(dx) <= 60 * scale and abs(dy) <= 60 * scale
 
-    def _conductor_beacon(self, allow_label=True, allow_tiled=True, confirm_far=False):
+    def _conductor_beacon(self, allow_label=True, allow_tiled=True, confirm_far=False,
+                          anchor_override=None):
         """乘务员信标：OCR 名牌 > 近景精灵 > 绿色图标 > 远景小精灵 > 瓦片 OCR 名牌。
 
         allow_label / allow_tiled 控制两档 OCR：walk_to_box 每帧回调时都关掉
         （全帧 OCR ≈0.5s、瓦片 OCR ≈1s，逐帧跑会把闭环拖到 1 帧/秒），只用
         三档颜色层（各 ≈0.05s）；扫描阶段（低频）再放开。confirm_far=True 时
         远景精灵候选要过下一帧复核（见 _far_sprite_confirmed）。
+
+        2026-12-11 追加 anchor_override：缓存层周期性拿到名牌后，把名牌中心
+        作为位置先验传进来，让近景层宽松档（70x85）在走路阶段也能命中。
         """
+        label = None
         if allow_label:
             label = self._conductor_label_box()
             if label is not None:
                 return label
-        near = self._conductor_sprite_box(include_templates=False)
+        # 名牌锚定：扫描阶段 OCR 可能漏掉小名牌，但上次锁定点（1s 粘性缓存）
+        # 仍是可靠的位置先验。传给近景层让 70x85 宽松档生效（12-11 站 11
+        # 真 sprite 82x99，严格档 95x120 会漏检）。远景层自带名牌锚定。
+        anchor = anchor_override
+        if anchor is None and label is not None:
+            anchor = (
+                label.x + label.width / 2,
+                label.y + label.height,
+            )
+        if anchor is None:
+            last = getattr(self, "_conductor_last_beacon", None)
+            at = getattr(self, "_conductor_beacon_at", 0.0)
+            if last is not None and time.time() - at < 1.0:
+                anchor = (last.x + last.width / 2, last.y + last.height)
+        near = self._conductor_sprite_box(include_templates=False, anchor=anchor)
         if near is not None:
             return near
         marker = self._conductor_far_marker()
@@ -3821,17 +3874,35 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         now = time.time()
         last = getattr(self, "_conductor_last_beacon", None)
         at = getattr(self, "_conductor_beacon_at", 0.0)
-        beacon = self._conductor_beacon(allow_label=False, allow_tiled=False)
+        # 2026-12-11：名牌 OCR 改为独立周期轮询（每 0.35s），不再依赖 stalled。
+        # 旧逻辑只要颜色层偶有命中（哪怕是 23x37 的绿色小图标），名牌就永远
+        # 不会被补检——12-11 站 11 连丢两次 Target lost 就是这么来的。
+        anchor = None
+        if now - getattr(self, "_beacon_label_poll_at", 0.0) >= 0.35:
+            self._beacon_label_poll_at = now
+            self._ocr_cache = None
+            label = self._conductor_label_box()
+            if label is not None:
+                anchor = (label.x + label.width / 2, label.y + label.height)
+                self._beacon_label_retry_at = now
+        beacon = self._conductor_beacon(
+            allow_label=False, allow_tiled=False, anchor_override=anchor
+        )
         if beacon is not None and last is not None and now - at < 0.5:
-            # 跳变拒绝：0.5s 内真实目标的屏幕位置只会小幅移动；相距过远的
-            # 新命中多半是另一层冒出来的假候选（图标漏一帧时远景层恰好
-            # 有反光），继续沿用上一个锁定点，不让闭环被拽走。
-            frame = self.frame
-            scale = frame.shape[1] / 2560.0 if frame is not None else 1.0
-            dx = (beacon.x + beacon.width / 2) - (last.x + last.width / 2)
-            dy = (beacon.y + beacon.height / 2) - (last.y + last.height / 2)
-            if (dx * dx + dy * dy) ** 0.5 > 220 * scale:
-                return last
+            # 跳变拒绝只约束「颜色层 ↔ 颜色层」。名牌框与绿色图标框的中心
+            # 本来就可能相差 >220px（名牌在头顶、图标在其上方），跨层比较
+            # 会把真目标的层切换误判成假候选（12-11 站 11  symptom）。
+            same_color_layer = (
+                str(getattr(beacon, "name", "")).startswith("conductor_")
+                and str(getattr(last, "name", "")).startswith("conductor_")
+            )
+            if same_color_layer:
+                frame = self.frame
+                scale = frame.shape[1] / 2560.0 if frame is not None else 1.0
+                dx = (beacon.x + beacon.width / 2) - (last.x + last.width / 2)
+                dy = (beacon.y + beacon.height / 2) - (last.y + last.height / 2)
+                if (dx * dx + dy * dy) ** 0.5 > 220 * scale:
+                    return last
         if beacon is None:
             stalled = last is None or now - at >= 0.5
             if stalled and now - getattr(self, "_beacon_label_retry_at", 0.0) >= 0.6:
@@ -3854,6 +3925,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self._conductor_last_beacon = None
         self._conductor_beacon_at = 0.0
         self._beacon_label_retry_at = 0.0
+        self._beacon_label_poll_at = 0.0
 
     def _conductor_label_tiled(self):
         """Tiled zone-OCR fallback for the tiny name label.
@@ -3917,7 +3989,11 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         cfg = self.profile.get("conductor_detect", {}) or {}
         sweep_dx = int(cfg.get("sweep_dx", 480))
         # 同向逐步旋转的步数上限。实测 480px ≈ 32-37°，16 步 ≥ 500°，必过整圈。
+        # 2026-12-11：旧版单步 1.8-3.2s × 16 步 ≈ 32s 超过外层 max_seconds=30，
+        # 「整圈扫描仍无信标」分支从未触发。现在单步降到 ~1s（见下方 OCR 节流），
+        # 步数仍保持 16 以覆盖整圈。
         sweep_steps = int(cfg.get("sweep_steps", 16))
+        scan_ocr_period = float(cfg.get("scan_ocr_period", 0.8))
         self._reset_conductor_beacon_cache()
         # 小地图增益失败标记每站重置：站台/副本的小地图表现不同，上一站
         # 的失败不该禁用本站的兜底（旧版一轮运行永久禁用，日志里再没出现
@@ -3926,16 +4002,19 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         scans = 0
         f_spams = 0
         state_checked_at = 0.0
+        ocr_checked_at = 0.0
         while time.time() - started < max_seconds:
             self.next_frame()
-            # 每次迭代只跑一遍全帧 OCR（对话关键词 + 名牌层共用）。
-            # 2026-11-28 MCP 实测：旧实现一次扫描迭代 1.8-3.2s——`_state()`
-            # 开头会强制清 OCR 缓存再跑一遍（≈0.5s），瓦片 OCR 每步都跑
-            # （≈1s）。现在界面状态每 2s 查一次，瓦片 OCR 每 3 步一次。
-            self._ocr_cache = None
-            if self._dialog_open():
-                return True
+            # 2026-12-11：扫描阶段全帧 OCR 按时间节流（默认 0.8s），不再
+            # 每步强制重跑。名牌层自带缓存，同一步内 `_dialog_open()` 与
+            # `_conductor_beacon(allow_label=True)` 共用同一份 OCR 结果。
+            # 这样单步从 1.8-3.2s 降到约 0.4-0.8s，16 步整圈可在 10s 内完成。
             now = time.time()
+            if now - ocr_checked_at >= scan_ocr_period:
+                ocr_checked_at = now
+                self._ocr_cache = None
+                if self._dialog_open():
+                    return True
             if now - state_checked_at >= 2.0:
                 state_checked_at = now
                 if self._state() == "route" or self._on_route_page():
@@ -4181,10 +4260,27 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
 
     def _finish_room(self, number):
         """Both halves cleared: confirm the record, then talk to the conductor."""
+        # 2026-12-11：旧版这里无条件等 15s，等的是单张模板 `rb_conductor`。
+        # 乘务员不在视野内时三个条件全不成立，纯浪费 15s（12-11 第 12 站
+        # 实测 wait_until timeout 15 seconds）。改成 3s 上限，并先做一次
+        # 全量检测判定乘务员是否在视野内，供日志与分流参考。
+        self._ocr_cache = None
+        in_view = self._conductor_beacon(
+            allow_label=True, allow_tiled=False, confirm_far=False
+        )
+        self._log(
+            "通关后乘务员视野内检测: %s" % (
+                getattr(in_view, "name", None) or "无"
+            )
+        )
         self.wait_until(
             lambda: self._has("overwrite_dialog") or self._has("conductor")
             or self._state() in ("route", "settlement", "defeat"),
-            time_out=15,
+            time_out=float(
+                (self.profile.get("conductor_detect", {}) or {}).get(
+                    "finish_wait_seconds", 3
+                )
+            ),
             raise_if_not_found=False,
         )
         recorded = self._handle_overwrite_dialog()
