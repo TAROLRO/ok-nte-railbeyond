@@ -43,6 +43,7 @@ import math
 import os
 import re
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -57,6 +58,61 @@ from src.combat.BaseCombatTask import BaseCombatTask, TeamSurvivalStatus
 from src.tasks.NTEOneTimeTask import NTEOneTimeTask
 
 logger = Logger.get_logger(__name__)
+
+# 复用官方 TracklessRealmTask 的站内 HUD / 弹窗标定坐标（1920x1080 归一化）。
+STATION_TITLE_BOX = (0.030, 0.248, 0.255, 0.300)  # 左上站名 HUD（上行线/下行线）
+WAVE_BOX = (0.030, 0.295, 0.255, 0.375)  # 怪物波次 HUD
+WAVE_NUMBER_BOX = (0.132, 0.290, 0.205, 0.335)  # 波次数字，不含下方挑战目标
+DOOR_SCAN_BOX = (0.06, 0.10, 0.98, 0.92)
+LEFT_DOOR_SCAN_BOX = (0.025, 0.20, 0.22, 0.92)
+RE_WAVE_TEXT = re.compile(r"(\d{1,2})\s*/\s*(\d{1,2})")
+RE_STATION_LINE_DOWN = re.compile(r"下\s*[行线]")
+
+
+def parse_wave_text(text):
+    """从波次计数区 OCR 文本解析 (已完成, 总数)，无效返回 None。
+
+    与官方 TracklessRealmTask.parse_wave_text 一致：斜杠常被误读成数字
+    （实测 2/2 -> 212/272），先按 N/M 正则；失败后仅当文本带「波次」标签
+    时按「末位是总波数 M，其余是已完成 N」兜底，避免把大世界任务距离
+    误当成波次。
+    """
+    if not text:
+        return None
+    text = text.replace(" ", "")
+    match = RE_WAVE_TEXT.search(text)
+    if match:
+        try:
+            done, total = int(match.group(1)), int(match.group(2))
+        except ValueError:
+            return None
+        return (done, total) if 0 <= done <= total and total > 0 else None
+    if "波次" not in text:
+        return None
+    digits = re.sub(r"\D", "", text.replace("怪物波次", ""))
+    if not digits:
+        return None
+    try:
+        total = int(digits[-1])
+        done = int(digits[:-1])
+    except ValueError:
+        return None
+    if done > total:
+        done = int(digits[0])
+    if total <= 0 or done > total:
+        return None
+    return (done, total)
+
+
+def parse_station_line_text(text):
+    """从站名 HUD OCR 文本识别行线（行字常被 OCR 丢掉，只认上/下前缀）。"""
+    if not text:
+        return None
+    if "上" in text:
+        return "上行线"
+    if "下" in text:
+        return "下行线"
+    return None
 
 
 def _patch_combat_detect_uncertain():
@@ -191,7 +247,46 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         # executor 的 sleep/wait_until 每隔该秒数调用一次 sleep_check()；
         # 默认 -1（关闭）。开启后弹窗守护在刷怪/战斗等长循环内部也生效。
         self.sleep_check_interval = 1
+        # 半场切换监视（复用官方 TracklessRealmTask.in_combat / _fight_station_line）
+        self._watch_line_switch = False
+        self._line_poll_at = 0.0
+        self._line_watch_busy = False
+        self._lower_handoff = False
+        self._seen_lines = []
+        self._current_station_line = None
+        self._awaiting_lower_combat = False
         self._setup_config()
+
+    @contextmanager
+    def _station_sleep_checks(self):
+        """MCP 脚本代跑时让宿主执行器线程轮询本任务的 sleep_check。
+
+        复用官方同款：宿主（mcp:run_code 的 Task）阻塞在 sleep/wait_until
+        期间，把它的 sleep_check 临时换成我们的弹窗守护，长战斗/长寻路里
+        出现的 buff 说明弹窗也能被及时点掉。
+        """
+        executor = getattr(self, "executor", None)
+        job = getattr(executor, "current_job", None)
+        host = getattr(executor, "current_task", None)
+        if (
+            job is None
+            or getattr(job, "name", None) != "mcp:run_code"
+            or host is None
+            or host is self
+        ):
+            yield
+            return
+        try:
+            previous = (host.sleep_check, host.sleep_check_interval)
+        except AttributeError:
+            yield
+            return
+        host.sleep_check = self.sleep_check
+        host.sleep_check_interval = self.sleep_check_interval
+        try:
+            yield
+        finally:
+            host.sleep_check, host.sleep_check_interval = previous
 
     def sleep_check(self):
         """全局弹窗守护（复用粉爪大劫案的后台轮询机制）。
@@ -543,6 +638,29 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             return re.compile(self.profile.get("patterns", {})[name])
         except Exception:
             return None
+
+    def _ocr_region(self, region, name, **kwargs):
+        """官方同款：按归一化区域做一次局部 OCR，返回 Box 列表。"""
+        try:
+            boxes = self.ocr(
+                box=self.box_of_screen(*region, name=name), log=False, **kwargs
+            )
+        except Exception as exc:
+            logger.debug(f"ocr region {name} failed: {exc}")
+            return []
+        return boxes or []
+
+    def _read_station_line(self, strict=False):
+        """读取左上站名 HUD 的行线（上行线/下行线）。
+
+        strict=True 时使用官方同款校验：文本含「上」或未出现「下 + 行/线」
+        一律不当成下行线，避免转场瞬间单帧 OCR 误判。
+        """
+        boxes = self._ocr_region(STATION_TITLE_BOX, "station_title")
+        text = "".join(str(getattr(box, "name", "")) for box in boxes)
+        if strict and ("上" in text or not RE_STATION_LINE_DOWN.search(text)):
+            return None
+        return parse_station_line_text(text)
 
     def _feature(self, name, anchored=True):
         feature = self.profile.get("features", {}).get(name)
@@ -938,6 +1056,37 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         `load_chars()` 并把 `_in_combat` 置位；后续每轮仍由官方
         `_check_active_combat` 复核，血条消失就会被 `reset_to_false()` 收回。
         """
+        # 半场切换监视（复用官方 TracklessRealmTask.in_combat）：限时环线
+        # 上半场交战时每 0.3s 用严格 OCR 看一眼站名 HUD；发现「下行线」
+        # 先等 0.3s 取新帧复核，确认后按正常路径结束旧战斗，交给外层
+        # 重置队伍并重新识别。必须在通用战斗判定之前检查。
+        if self._watch_line_switch and not self._lower_handoff:
+            now = time.time()
+            if (
+                not self._line_watch_busy
+                and now - self._line_poll_at >= 0.3
+            ):
+                self._line_poll_at = now
+                self._line_watch_busy = True
+                try:
+                    if self._read_station_line(strict=True) == "下行线":
+                        # 候选出现时先暂停旧出招，再用新画面复核，避免单帧误判。
+                        self.sleep(0.3)
+                        self.next_frame()
+                        self._ocr_cache = None
+                        candidate = self._read_station_line(strict=True) == "下行线"
+                        self._line_poll_at = time.time()
+                        self._lower_handoff = candidate
+                        if candidate:
+                            self._log("检测到下行线，结束上半场旧战斗并准备重新识别队伍")
+                except Exception as exc:
+                    logger.debug(f"line switch watch failed: {exc}")
+                finally:
+                    self._line_watch_busy = False
+        if self._lower_handoff:
+            # 抛出官方 NotInCombatException，让 combat_once 走正常收尾路径，
+            # 先保留旧角色供 combat_end 清理。
+            self.raise_not_in_combat("检测到下行线，结束旧战斗并重新识别队伍")
         try:
             value = super().in_combat()
         except Exception as exc:
@@ -1593,10 +1742,56 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                     return True
             self._log("「取消」点了两次弹窗仍在")
             return True
-        self._click_xy(clicks.get("confirm_overwrite", [0.586, 0.795]), "confirm_overwrite")
-        self.sleep(1.5)
-        self._ocr_cache = None
+        confirm_xy = clicks.get("confirm_overwrite", [0.586, 0.795])
+        for attempt in range(3):
+            self._click_xy(confirm_xy, "confirm_overwrite")
+            self.sleep(1.5)
+            self._ocr_cache = None
+            try:
+                self.next_frame()
+            except Exception:
+                pass
+            if not self._has("overwrite_dialog"):
+                return True
+            self._log(f"点击确认后记录弹窗仍在（第 {attempt + 1} 次）")
+        # 复用官方 handle_confirm_dialog 的兜底：连续点击无效时用 ESC 菜单
+        # 重置输入状态，再点「继续挑战」上方的图标回到挑战。
+        self._reset_confirm_dialog()
         return True
+
+    def _reset_confirm_dialog(self):
+        """确认弹窗连续点击无效时：ESC 打开菜单 → 点「继续挑战」图标。"""
+        self._log("确认弹窗连续点击无效，打开 ESC 菜单重置输入状态")
+        try:
+            self.send_key("esc", after_sleep=1.5)
+        except Exception as exc:
+            logger.debug(f"esc reset failed: {exc}")
+            return False
+        self._ocr_cache = None
+        try:
+            self.next_frame()
+        except Exception:
+            pass
+        boxes = self._ocr_region((0.14, 0.53, 0.36, 0.67), "esc_continue")
+        for btn in boxes:
+            if "继续挑战" not in str(getattr(btn, "name", "")):
+                continue
+            self._log("ESC 菜单中点击「继续挑战」")
+            try:
+                icon = self.box_of_screen(
+                    btn.x / self.width,
+                    max(0.0, (btn.y - btn.height * 1.5) / self.height),
+                    (btn.x + btn.width) / self.width,
+                    btn.y / self.height,
+                    name="esc_continue_icon",
+                )
+                if not self._dry:
+                    self.click_box(icon, after_sleep=2.0, move=True)
+            except Exception as exc:
+                logger.debug(f"click esc continue failed: {exc}")
+            self._ocr_cache = None
+            return True
+        return False
 
     def _ensure_station_visible(self, number, max_scrolls=10):
         """Scroll the station list until the target card is on screen.
@@ -2444,21 +2639,41 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             except Exception:
                 pass
 
+    def _read_wave_sample(self):
+        """返回 ((已完成, 总数), 非法读数待重读)。
+
+        复用官方 TracklessRealmTask._read_wave_sample：区分「界面没显示
+        波次」和「显示了但读成非法值（如 12/2）」。后者缩小到纯数字区域
+        重读；仍读不出时调用方应等一帧重试，而不是当成没怪出去乱走。
+        """
+        boxes = self._ocr_region(WAVE_BOX, "wave_counter")
+        text = "".join(str(getattr(box, "name", "")) for box in boxes)
+        wave = parse_wave_text(text)
+        if wave is not None or RE_WAVE_TEXT.search(text.replace(" ", "")) is None:
+            return wave, False
+        digits = self._ocr_region(WAVE_NUMBER_BOX, "wave_number")
+        digit_text = "".join(str(getattr(box, "name", "")) for box in digits)
+        wave = parse_wave_text(digit_text)
+        return wave, wave is None
+
     def _wave_counter(self):
         """解析怪物波次 HUD 的 (当前, 总数)；读不到返回 None。"""
-        pattern = self._pattern("wave")
-        if pattern is None:
-            return None
-        match = pattern.search(self._joined("full"))
-        if not match:
-            return None
-        try:
-            current, total = int(match.group(1)), int(match.group(2))
-        except (ValueError, IndexError):
-            return None
-        if total <= 0 or current < 0 or current > total:
-            return None
-        return (current, total)
+        return self._read_wave_sample()[0]
+
+    def _station_cleared_allowed(self):
+        """官方同款清站半场门槛：上行线没打完 / 等下行线转场时不许判清站。
+
+        若全程没读到过站名 HUD（`_seen_lines` 为空），退回旧的波次+脱战判据，
+        不让 OCR 标定差异把任务卡死在站内。
+        """
+        if getattr(self, "_awaiting_lower_combat", False):
+            return False
+        if getattr(self, "_current_station_line", None) == "上行线":
+            return False
+        seen = getattr(self, "_seen_lines", []) or []
+        if seen and "上行线" in seen and "下行线" not in seen:
+            return False
+        return True
 
     def _wave_done(self):
         """怪物波次 HUD 显示 N/N 且本半场确实打完 → 本站刷怪已全部完成。
@@ -2480,6 +2695,9 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         """
         wave = self._wave_counter()
         if wave is None:
+            return False
+        if not self._station_cleared_allowed():
+            self._wave_quiet_since = None
             return False
         current, total = wave
         if current < total:
@@ -3234,6 +3452,14 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         # 以及脱战静默起点（滞回用）。每次进半场都复位。
         self._half_combat_seen = False
         self._wave_quiet_since = None
+        # 半场状态（复用官方 TracklessRealmTask）：记录见过的行线，防止上行线
+        # 未清完 / 正在切入下行线时被波次 HUD 误判为清站。
+        self._seen_lines = []
+        self._current_station_line = None
+        self._awaiting_lower_combat = False
+        self._watch_line_switch = False
+        self._lower_handoff = False
+        self._line_poll_at = 0.0
         # 不挂 combat_end_condition：官方 `_recover_or_end_combat` 自己就是
         # 「target_enemy 连续 2s 找不到敌人 → reset_to_false」，等价于
         # 「血条消失一段时间就脱战」，和手动模式（AutoCombatTask）完全一致。
@@ -3256,6 +3482,20 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             if self._has("defeat"):
                 self._log("出现「挑战失败」")
                 return TeamSurvivalStatus.WIPED
+            # 站名 HUD 行线：等待下行线期间严格校验，避免转场旧帧误判。
+            line = self._read_station_line(strict=self._awaiting_lower_combat)
+            if self._awaiting_lower_combat:
+                if line != "下行线":
+                    self.sleep(0.5)
+                    self.next_frame()
+                    self._ocr_cache = None
+                    continue
+                self._awaiting_lower_combat = False
+            if line:
+                self._current_station_line = line
+                if line not in self._seen_lines:
+                    self._seen_lines.append(line)
+                    self._log(f"进入半场: {line}")
             in_fight = self._is_in_combat()
             hud = self._has("battle")
             if in_fight or hud:
@@ -3301,37 +3541,64 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                     # `combat_detect`；那一次若刚好怪在视野外，就会 UNCERTAIN
                     # 然后被 `_recover_or_end_combat` 判脱战。所以上限给足，
                     # 让结束由官方判据决定，而不是我们的计时器。
+                    # 上半场交战时开启半场切换监视：官方式 OCR 站名 HUD，
+                    # 确认切入下行线后由 in_combat 抛出 NotInCombatException，
+                    # 让 combat_once 正常收尾并重置队伍。
+                    self._watch_line_switch = "下行线" not in self._seen_lines
+                    self._line_poll_at = 0.0
+                    self._lower_handoff = False
                     try:
-                        self.combat_once(
-                            wait_combat_time=5,
-                            max_combat_time=min(600, remaining),
-                            raise_if_not_found=False,
-                            # 官方 `combat_once` 默认 retarget_turn=True，而
-                            # AutoCombatTask（手动模式跑的就是它）用的是配置项
-                            # 「脱战旋转索敌」，默认 **False**。
-                            # True 时 `_recover_or_end_combat -> target_enemy(turn=True)`
-                            # 每轮会 `send_key("a")` 横移 + 中键转镜头，超时也从
-                            # 2s 加到 4.5s——表现就是「怪在眼前挨打，角色却在
-                            # 横移转镜头、不出手」。这里对齐手动模式。
-                            retarget_turn=False,
-                        )
-                    except (ValueError, RuntimeError) as exc:
-                        # 官方 planner 以 id(char) 为键维护 CombatContext。一旦
-                        # 角色对象被换掉（load_chars() 重建 / 切人重载），后续
-                        # `switch_next_char` 就会抛
-                        #   ValueError: character does not belong to the
-                        #   current planner cycle
-                        # 或 RuntimeError: combat context belongs to an
-                        # inactive planner cycle。这类错误重试同一个会话修不好，
-                        # 必须整轮重建（2026-11-14 21:52 实跑就是它把任务打崩）。
-                        message = str(exc)
-                        if "planner cycle" not in message:
-                            raise
-                        self._log(
-                            f"官方 planner 会话失效（{message}），重建战斗会话后继续"
-                        )
-                        self._evidence("planner_cycle_reset")
+                        with self._station_sleep_checks():
+                            try:
+                                self.combat_once(
+                                    wait_combat_time=5,
+                                    max_combat_time=min(600, remaining),
+                                    raise_if_not_found=False,
+                                    # 官方 `combat_once` 默认 retarget_turn=True，而
+                                    # AutoCombatTask（手动模式跑的就是它）用的是配置项
+                                    # 「脱战旋转索敌」，默认 **False**。
+                                    # True 时 `_recover_or_end_combat -> target_enemy(turn=True)`
+                                    # 每轮会 `send_key("a")` 横移 + 中键转镜头，超时也从
+                                    # 2s 加到 4.5s——表现就是「怪在眼前挨打，角色却在
+                                    # 横移转镜头、不出手」。这里对齐手动模式。
+                                    retarget_turn=False,
+                                )
+                            except (ValueError, RuntimeError) as exc:
+                                # 官方 planner 以 id(char) 为键维护 CombatContext。一旦
+                                # 角色对象被换掉（load_chars() 重建 / 切人重载），后续
+                                # `switch_next_char` 就会抛
+                                #   ValueError: character does not belong to the
+                                #   current planner cycle
+                                # 或 RuntimeError: combat context belongs to an
+                                # inactive planner cycle。这类错误重试同一个会话修不好，
+                                # 必须整轮重建（2026-11-14 21:52 实跑就是它把任务打崩）。
+                                message = str(exc)
+                                if "planner cycle" not in message:
+                                    raise
+                                self._log(
+                                    f"官方 planner 会话失效（{message}），重建战斗会话后继续"
+                                )
+                                self._evidence("planner_cycle_reset")
+                                self._reset_combat_session()
+                    finally:
+                        self._watch_line_switch = False
+                        lowered = bool(self._lower_handoff)
+                        self._lower_handoff = False
+                    if lowered:
+                        # 官方 _fight_station_line：结束上半场后重置战斗状态，
+                        # 等严格 OCR 确认进入下行线再重新识别队伍开打。
                         self._reset_combat_session()
+                        if "下行线" not in self._seen_lines:
+                            self._seen_lines.append("下行线")
+                        self._current_station_line = "下行线"
+                        self._awaiting_lower_combat = True
+                        self._half_combat_seen = False
+                        self._wave_quiet_since = None
+                        self._log("进入半场: 下行线（结束上半场战斗并重新识别队伍）")
+                        self.sleep(1.0)
+                        self.next_frame()
+                        self._ocr_cache = None
+                        continue
                 else:
                     # 僵尸战斗态：in_combat 是框架状态位，UNCERTAIN 分支会
                     # 把它置 True 并写进 scene 缓存，之后一直返回缓存值。
@@ -3378,6 +3645,19 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                     self.next_frame()
                     self._ocr_cache = None
                     continue
+            # 官方 _read_wave_sample：波次显示但 OCR 读成非法值时先重读，
+            # 不要当成「没怪」往外走（会把角色带离刷怪圆环）。
+            try:
+                _wave_sample, invalid_wave = self._read_wave_sample()
+            except Exception as exc:
+                logger.debug(f"wave recheck failed: {exc}")
+                invalid_wave = False
+            if invalid_wave:
+                self._log("波次读数非法（如斜杠误读），等待重读后再决定是否寻路")
+                self.sleep(0.5)
+                self.next_frame()
+                self._ocr_cache = None
+                continue
             if self._seek_spawn("刷怪", limit=25):
                 empty_walks = 0
                 continue
@@ -4269,6 +4549,104 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                         return box
         return None
 
+    def _station_door_detail_templates(self, height):
+        """青色拱门紧裁片的 0.85/0.92/1.0 三档缩放缓存（官方同款）。"""
+        cache = getattr(self, "_station_door_tpl_cache", None)
+        if cache is None:
+            cache = {}
+            self._station_door_tpl_cache = cache
+        key = int(height)
+        if key in cache:
+            return cache[key]
+        templates = ()
+        try:
+            from ok import get_path_relative_to_exe
+            from src.Labels import Labels
+
+            path = get_path_relative_to_exe(
+                "assets",
+                "templates",
+                f"{Labels.trackless_station_door_left.value}_1920x1080_206_499.png",
+            )
+            image = cv2.imread(path)
+            if image is not None:
+                h, w = image.shape[:2]
+                templates = tuple(
+                    cv2.resize(
+                        image,
+                        (
+                            max(1, round(w * scale * height / 1080)),
+                            max(1, round(h * scale * height / 1080)),
+                        ),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                    for scale in (0.85, 0.92, 1.0)
+                )
+        except Exception as exc:
+            logger.debug(f"station door templates unavailable: {exc}")
+            templates = ()
+        cache[key] = templates
+        return templates
+
+    def _find_station_door(self):
+        """识别下一站青色拱门门标；名字牌看不清时也能导航到乘务员附近。
+
+        复用官方 TracklessRealmTask.find_station_door：先找青色门标模板
+        （排除 F 交互提示图标重叠处），再找左侧紧裁片与多尺寸细节模板。
+        """
+        try:
+            from src.Labels import Labels
+        except Exception as exc:
+            logger.debug(f"station door labels unavailable: {exc}")
+            return None
+        prompts = None
+
+        def is_world_door(candidate):
+            nonlocal prompts
+            if candidate is None:
+                return False
+            if prompts is None:
+                prompts = self._interact_prompt_boxes()
+            try:
+                return not any(
+                    candidate.x < icon.x + icon.width
+                    and icon.x < candidate.x + candidate.width
+                    and candidate.y < icon.y + icon.height
+                    and icon.y < candidate.y + candidate.height
+                    for icon in prompts
+                )
+            except Exception:
+                return True
+
+        try:
+            door_box = self.box_of_screen(*DOOR_SCAN_BOX, name="station_door")
+            door = self.find_one(
+                Labels.trackless_station_door, box=door_box, threshold=0.72
+            )
+            if is_world_door(door):
+                return door
+            door = self.find_one(
+                Labels.trackless_station_door_left,
+                box=self.box_of_screen(*LEFT_DOOR_SCAN_BOX, name="station_door_left"),
+                threshold=0.78,
+            )
+            if is_world_door(door):
+                return door
+            frame = self.frame
+            height = frame.shape[0] if frame is not None else int(getattr(self, "height", 1080))
+            for template in self._station_door_detail_templates(height):
+                door = self.find_one(
+                    Labels.trackless_station_door_left,
+                    box=door_box,
+                    template=template,
+                    threshold=0.76,
+                )
+                if is_world_door(door):
+                    return door
+        except Exception as exc:
+            logger.debug(f"find station door failed: {exc}")
+        return None
+
     def _walk_to_conductor(self, max_seconds=20):
         """三阶段：定位（纯扫描）→ 接近（walk_to_box + 粘性缓存）→ 交互（按 F）。
 
@@ -4341,6 +4719,32 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 scans += 1
                 if scans == 1:
                     self._log("寻乘务员: 无信标，旋转镜头扫描")
+                # 官方 find_station_door 兜底：名字牌/精灵都看不到时，尝试
+                # 识别下一站青色拱门门标，走过去通常就能看到 F 交互提示。
+                if not self._dry and now - getattr(self, "_door_probe_at", 0.0) >= 1.0:
+                    self._door_probe_at = now
+                    if self._find_station_door() is not None:
+                        self._log("寻乘务员: 无名字/精灵信标，但发现青色门标，作为导航点靠近")
+                        remaining = max(1.0, min(6.0, max_seconds - (time.time() - started)))
+                        try:
+                            self.walk_to_box(
+                                self._find_station_door,
+                                time_out=remaining,
+                                end_condition=self._find_interac_safe,
+                                y_offset=0.1,
+                                x_threshold=0.15,
+                            )
+                        except Exception as exc:
+                            logger.debug(f"walk_to_box (door) failed: {exc}")
+                        self._release_movement_keys()
+                        self.next_frame()
+                        self._ocr_cache = None
+                        if self._dialog_open():
+                            return True
+                        if self._state() == "route" or self._on_route_page():
+                            self._log("寻乘务员: 路线图已打开")
+                            return True
+                        continue
                 # 小地图世界方向优先于盲转：对准后直接前进。
                 if not self._dry and self._minimap_turn_towards(6):
                     self._log("寻乘务员: 小地图对准乘务员方向，前进")
