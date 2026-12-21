@@ -693,20 +693,239 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             self._hp_val = bool(self._enemy_health_bar())
         return bool(getattr(self, "_hp_val", False))
 
-    def combat_detect(self, frame=None, target=True, lv=True, force=False):
-        """官方 combat_detect + 放宽血条兜底。
+    def has_health_bar(self):
+        """官方钩子：把放宽版血条并入官方 has_health_bar()。
 
-        `_check_active_combat` 在判据全灭后会走 `_recover_or_end_combat`
-        → `target_enemy` → `combat_detect`，失败即 `reset_to_false()` 退出战斗。
-        官方 lv / target 两条路在 boss 上都会漏（见上方实测），把血条作为
-        第三条证据接进来，战斗就不会打一半被框架关掉。
+        官方 `_try_enter_combat` / `_check_active_combat` / `target_enemy`
+        都直接调用本方法（不经过我们的 combat_detect），此前 boss 长血条
+        (409x11) 会被官方 100..200x3..9 窗口漏掉；覆盖此钩子后官方链路
+        自己就能看到血条，不再只靠 in_combat() 里的事后兜底。
         """
+        try:
+            if super().has_health_bar():
+                return True
+        except Exception as exc:
+            logger.debug(f"official has_health_bar failed: {exc}")
+        return self._enemy_health_bar_cached()
+
+    def is_boss(self):
+        """官方 Boss 判定（顶部 Lv.xx 模板）+ 长血条兜底。"""
+        try:
+            if super().is_boss():
+                return True
+        except Exception as exc:
+            logger.debug(f"official is_boss failed: {exc}")
+        return False
+
+    def combat_detect(self, frame=None, target=True, lv=True, force=False):
+        """官方 combat_detect + 放宽血条 / Boss 兜底。
+
+        官方 `_check_active_combat` 在判据全灭后会走 `_recover_or_end_combat`
+        → `target_enemy` → `combat_detect`，失败即 `reset_to_false()` 退出战斗。
+        官方 lv / target 两条路在 boss 上都会漏（见上方实测），把 Boss 模板
+        与放宽血条接进来，战斗就不会打一半被框架关掉。
+        """
+        try:
+            if self.is_boss():
+                return True
+        except Exception as exc:
+            logger.debug(f"is_boss check failed: {exc}")
         try:
             if super().combat_detect(frame=frame, target=target, lv=lv, force=force):
                 return True
         except Exception as exc:
             logger.debug(f"official combat_detect failed: {exc}")
         return self._enemy_health_bar_cached()
+
+    # ── 官方 TracklessRealmTask 同款：屏外红骷髅转向 + 后台输入 ──────────
+    def _enemy_skull_templates(self, height):
+        cache = getattr(self, "_enemy_skull_cache", None)
+        if cache is None:
+            cache = {}
+            self._enemy_skull_cache = cache
+        key = int(height)
+        if key in cache:
+            return cache[key]
+        templates = ()
+        try:
+            from ok import get_path_relative_to_exe
+            from src.Labels import Labels
+
+            path = get_path_relative_to_exe(
+                "assets",
+                "templates",
+                f"{Labels.trackless_enemy_indicator.value}_1920x1080_224_626.png",
+            )
+            image = cv2.imread(path)
+            if image is not None:
+                skull = image[6:38, 5:37, 2]
+                sizes = [round(px * height / 1080) for px in (28, 31, 34)]
+                templates = tuple(
+                    cv2.resize(skull, (s, s), interpolation=cv2.INTER_AREA)
+                    for s in sizes
+                    if s > 0
+                )
+        except Exception as exc:
+            logger.debug(f"enemy skull templates unavailable: {exc}")
+            templates = ()
+        cache[key] = templates
+        return templates
+
+    def _find_enemy_direction(self):
+        """按屏外红色骷髅指示器返回短步方向 w/a/s/d；没有则 None。
+
+        复用官方 TracklessRealmTask.enemy_direction（L179-212）：先按红色
+        掩码找 9~19px 的小方块（排除屏幕中心），再用三种尺寸的骷髅模板做
+        TM_CCOEFF_NORMED 校验（阈值 0.72），按最可信的屏外方位决定方向。
+        怪在镜头侧面/背后时，先转镜头再进战，避免原地空挥/挨打。
+        """
+        frame = self.frame
+        if frame is None:
+            return None
+        height, width = frame.shape[:2]
+        templates = self._enemy_skull_templates(height)
+        if not templates:
+            return None
+        try:
+            small = cv2.resize(frame, (960, 540), interpolation=cv2.INTER_LINEAR)
+            mask = cv2.inRange(small, (55, 45, 150), (225, 215, 255))
+            red = cv2.subtract(
+                cv2.extractChannel(small, 2), cv2.extractChannel(small, 1)
+            )
+            mask &= cv2.inRange(red, 32, 180)
+            contours, _ = cv2.findContours(
+                mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+            )
+        except Exception as exc:
+            logger.debug(f"enemy direction mask failed: {exc}")
+            return None
+        radius = round(25 * height / 1080)
+        best = 0.72
+        direction = None
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            if not (9 <= w <= 19 and 9 <= h <= 19 and abs(w - h) <= 5):
+                continue
+            dx, dy = x + w / 2 - 480, y + h / 2 - 270
+            if abs(dx) < 270 and abs(dy) < 135:
+                continue
+            cx, cy = round((dx + 480) * width / 960), round((dy + 270) * height / 540)
+            patch = frame[
+                max(0, cy - radius):cy + radius, max(0, cx - radius):cx + radius, 2
+            ]
+            if min(patch.shape) < templates[-1].shape[0]:
+                continue
+            try:
+                score = max(
+                    cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED).max()
+                    for template in templates
+                )
+            except Exception:
+                continue
+            if score > best:
+                best = score
+                if abs(dx) > abs(dy):
+                    direction = "a" if dx < 0 else "d"
+                else:
+                    direction = "w" if dy < 0 else "s"
+        return direction
+
+    def _tap_direction_short(self, key, seconds=0.18):
+        """短按方向键只发窗口消息（不激活窗口）；失败退回普通 send_key。"""
+        interaction = getattr(getattr(self, "executor", None), "interaction", None)
+        if interaction is not None and hasattr(interaction, "send_key_down"):
+            try:
+                key_name = (
+                    self.validate_key(key) if hasattr(self, "validate_key") else key
+                )
+                self.executor.reset_scene()
+                if interaction.send_key_down(key_name, activate=False) is not False:
+                    try:
+                        self.sleep(seconds)
+                    finally:
+                        interaction.send_key_up(key_name)
+                    return True
+            except Exception as exc:
+                logger.debug(f"background tap failed: {exc}")
+        try:
+            self.send_key(key, down_time=seconds)
+            return True
+        except Exception as exc:
+            logger.debug(f"fallback tap failed: {exc}")
+            return False
+
+    def _middle_click_background(self, down_time=0.02):
+        """给游戏窗口 post 中键消息，不移动真实鼠标、不抢焦点。"""
+        interaction = getattr(getattr(self, "executor", None), "interaction", None)
+        if interaction is None or not hasattr(interaction, "post"):
+            return False
+        try:
+            import win32api
+            import win32con
+
+            with interaction._input_lock:
+                x = round(interaction.capture.width * 0.5)
+                y = round(interaction.capture.height * 0.5)
+                pos = win32api.MAKELONG(x, y)
+                hwnd = interaction.hwnd
+                if not interaction.post(
+                    win32con.WM_MBUTTONDOWN, win32con.MK_MBUTTON, pos, hwnd=hwnd
+                ):
+                    return False
+                try:
+                    time.sleep(down_time)
+                finally:
+                    released = interaction.post(
+                        win32con.WM_MBUTTONUP, 0, pos, hwnd=hwnd
+                    )
+                return bool(released)
+        except Exception as exc:
+            logger.debug(f"background middle click failed: {exc}")
+            return False
+
+    def middle_click(self, *args, **kwargs):
+        """常规回中（无参/只带 after_sleep）优先后台 post，失败退回官方实现。"""
+        if args or kwargs.keys() - {"after_sleep"}:
+            return super().middle_click(*args, **kwargs)
+        executor = getattr(self, "executor", None)
+        if executor is not None:
+            try:
+                executor.reset_scene()
+            except Exception:
+                pass
+        posted = self._middle_click_background()
+        if not posted:
+            return super().middle_click(*args, **kwargs)
+        after_sleep = kwargs.get("after_sleep", 0)
+        if after_sleep and after_sleep > 0:
+            self.sleep(after_sleep)
+        return posted
+
+    def _turn_to_enemy(self, key):
+        if self._tap_direction_short(key, 0.18):
+            self.middle_click(after_sleep=0.3)
+
+    def target_enemy(self, wait=True, lv=True, turn=False):
+        """锁敌前若画面内既无血条也无 Lv，先按屏外骷髅方向转镜头。
+
+        与官方 TracklessRealmTask.target_enemy 一致：避免怪在镜头外时
+        一直等 target_enemy 超时后判脱战。
+        """
+        try:
+            if (
+                wait
+                and turn
+                and self.is_in_team()
+                and not self.has_health_bar()
+                and not self.find_lv()
+            ):
+                key = self._find_enemy_direction()
+                if key:
+                    self._turn_to_enemy(key)
+                    turn = False
+        except Exception as exc:
+            logger.debug(f"turn to enemy before target failed: {exc}")
+        return super().target_enemy(wait=wait, lv=lv, turn=turn)
 
     def in_combat(self):
         """官方 in_combat + 血条兜底（解决「血条出来了却没反应」）。
@@ -3007,6 +3226,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         timeout = int(self._conf(self.CONF_TIMEOUT, 560) or 560)
         deadline = time.time() + timeout * 2
         empty_walks = 0
+        enemy_turns = 0
         combat_seen = False
         started = time.time()
         combat_started_at = None
@@ -3067,6 +3287,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 continue
             if in_fight:
                 empty_walks = 0
+                enemy_turns = 0
                 if combat_started_at is None:
                     combat_started_at = time.time()
                 self._maybe_activate_active_buff(combat_started_at)
@@ -3141,6 +3362,22 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             # 段注释）。旧兜底只在「有波次 HUD 但画面上没有血条」时触发——那恰恰
             # 是怪没刷出来的场景，拉起来必然空转：19:03 那轮因此空转 465 次、
             # 吃光 1120s 上限，全程一次真正的战斗都没发生。
+            # 官方 TracklessRealmTask：波次未清但尚未入战/画面里没怪时，先看屏外
+            # 红色骷髅指示器，短按方向键 + 后台中键回中把镜头转向敌人
+            # （最多 12 次，之后才交回 _seek_spawn 盲走/找标记）。
+            if not self._dry and enemy_turns < 12:
+                enemy_dir = self._find_enemy_direction()
+                if enemy_dir is not None:
+                    enemy_turns += 1
+                    self._log(
+                        f"发现屏外敌人指示器，短按 {enemy_dir.upper()} 转向"
+                        f"（第 {enemy_turns} 次）"
+                    )
+                    self._turn_to_enemy(enemy_dir)
+                    self.sleep(0.25)
+                    self.next_frame()
+                    self._ocr_cache = None
+                    continue
             if self._seek_spawn("刷怪", limit=25):
                 empty_walks = 0
                 continue
@@ -3184,13 +3421,75 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         text = self._joined("full")
         return any(word and word in text for word in words)
 
+    def _interact_prompt_boxes(self):
+        """当前屏幕上的 F 交互提示图标（官方 find_interac 的 Box 列表）。"""
+        try:
+            prompts = self.find_interac()
+        except Exception as exc:
+            logger.debug(f"find_interac failed: {exc}")
+            return ()
+        if not isinstance(prompts, (list, tuple)):
+            return ()
+        return tuple(p for p in prompts if isinstance(p, Box))
+
+    def _is_prompt_text_box(self, box, prompts):
+        """判断 OCR 文本框是不是「F 浮游小姐」这类交互提示文本。
+
+        官方 TracklessRealmTask._is_interact_prompt_box 同款：提示文字在
+        交互图标右侧、与图标同一行。若不剔除，名牌锚点会被右下角提示抢走。
+        """
+        try:
+            x, y = box.center()
+        except Exception:
+            x = getattr(box, "x", 0) + getattr(box, "width", 0) / 2
+            y = getattr(box, "y", 0) + getattr(box, "height", 0) / 2
+        width = getattr(self, "width", 2560) or 2560
+        for icon in prompts:
+            ix, iy = icon.center()
+            if (
+                x > ix
+                and getattr(box, "x", 0) <= icon.x + max(icon.width * 6, width * 0.22)
+                and abs(y - iy) <= max(icon.height, getattr(box, "height", 0)) * 1.5
+            ):
+                return True
+        return False
+
     def _conductor_label_box(self):
-        """OCR name label. Extra words cover the tiny/distant and F-prompt text."""
-        words = ("浮游小姐", "乘务员", "列车长", "幽灵号", "10320")
+        """OCR name label, excluding the F-interact prompt text and HUD text.
+
+        官方做法：只在 NPC 搜索区域内找「浮游小姐」，并剔除与 F 提示图标
+        对齐的文本；这里同时去掉「幽灵号 / 10320」这类站名 HUD 词，并在多个
+        命中里优先取靠近画面中心的那个（名牌通常在乘务员头顶偏中）。
+        """
+        words = ("浮游小姐", "乘务员", "列车长")
+        bad_words = ("幽灵号", "10320")
+        prompts = self._interact_prompt_boxes()
+        frame = self.frame
+        if frame is not None:
+            height, width = frame.shape[:2]
+        else:
+            height, width = 1440, 2560
+        candidates = []
         for text, box in self._texts("full"):
-            if any(word in text for word in words):
-                return box
-        return None
+            if not any(word in text for word in words):
+                continue
+            if any(bad in text for bad in bad_words):
+                continue
+            cx = getattr(box, "x", 0) + getattr(box, "width", 0) / 2
+            cy = getattr(box, "y", 0) + getattr(box, "height", 0) / 2
+            # 官方 NPC_SEEK_BOX=(0.06,0.10,0.94,0.83)：排除底部 HUD 与顶部区域
+            if cx < width * 0.06 or cx > width * 0.94:
+                continue
+            if cy < height * 0.10 or cy > height * 0.83:
+                continue
+            if self._is_prompt_text_box(box, prompts):
+                continue
+            dist = ((cx - width * 0.5) ** 2 + (cy - height * 0.45) ** 2) ** 0.5
+            candidates.append((dist, box))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: item[0])
+        return candidates[0][1]
 
     def _conductor_sprite_box(self, include_templates=True, anchor=None):
         """Find the cyan owl sprite by colour, with multi-angle templates as backup.
