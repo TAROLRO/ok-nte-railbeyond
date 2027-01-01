@@ -1330,6 +1330,13 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             return "overwrite_dialog"
         if self._has("tutorial_popup"):
             return "tutorial_popup"
+        # 副本 ESC 菜单 / 退出确认弹窗必须在通用判定之前：菜单遮罩下原实现
+        # 会落到 unknown，外层既看不出「菜单还开着」（于是找乘务员在遮罩上
+        # 空扫 90s），也会因为误判 unknown 再按 ESC 把已打开的菜单关掉。
+        if self._has("exit_confirm"):
+            return "exit_confirm"
+        if self._has("instance_menu"):
+            return "instance_menu"
         if self._has("supply"):
             return "supply"
         if self._is_in_combat():
@@ -1344,6 +1351,11 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             return "team"
         if self._has("route"):
             return "route"
+        # 已进过副本但既不在战斗也没有结算横幅：竞技场 HUD（怪物波次 /
+        # 剩余时间）仍在。2027-01-01 第 12 站通关后旧实现落到 unknown，
+        # 日志「当前界面 unknown」看不出人其实还困在副本里。
+        if self._has("battle"):
+            return "instance"
         return "unknown"
 
     def _station_number_from_text(self, text):
@@ -1793,6 +1805,10 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 try:
                     self._handle_overwrite_dialog()
                 except OverwriteBlocked:
+                    return True
+                continue
+            if state in ("instance", "instance_menu", "exit_confirm"):
+                if self._exit_instance():
                     return True
                 continue
             self.send_key("esc", after_sleep=0.5)
@@ -4917,6 +4933,12 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 self._ocr_cache = None
                 if self._dialog_open():
                     return True
+            # 副本 ESC 菜单 / 退出确认弹窗盖在画面上时，名牌/精灵/交互提示
+            # 全都读不到，继续扫只是在遮罩上空转（2027-01-01 第 12 站实跑白等
+            # 90s 的现场）。立即交回退出副本流程。
+            if self._has("instance_menu") or self._has("exit_confirm"):
+                self._log("寻乘务员: 检测到副本菜单/退出确认弹窗，停止搜索交由退出流程")
+                return False
             if now - state_checked_at >= 2.0:
                 state_checked_at = now
                 if self._state() == "route" or self._on_route_page():
@@ -5050,6 +5072,9 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         started = time.time()
         dx = int(self._input("camera_step_dx", 420))
         while time.time() - started < max_seconds:
+            if self._has("instance_menu") or self._has("exit_confirm"):
+                self._log("寻乘务员: 检测到副本菜单/退出确认弹窗，停止搜索交由退出流程")
+                return False
             try:
                 if self._walk_to_conductor(30):
                     return True
@@ -5126,6 +5151,9 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         if state == "team":
             self._log("去下一站已直接打开编队页，无需回路线图")
             return True
+        if state in ("instance_menu", "exit_confirm"):
+            self._log(f"当前界面 {state}，直接走退出副本流程回路线图")
+            return self._exit_instance()
         if self._dialog_open():
             # 上次交互留下的选项对话（车站乘务员需在对话里确认后才开路线图）。
             if self._open_route_via_conductor_dialog():
@@ -5145,6 +5173,11 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             if state == "team":
                 self._log("去下一站已直接打开编队页，无需回路线图")
                 return True
+            if state in ("instance_menu", "exit_confirm"):
+                self._log(f"站台等待中检测到 {state}，改走退出副本流程")
+                if self._exit_instance():
+                    return True
+                break
             if not self._dry and state in ("unknown", "settlement") and time.time() >= next_f:
                 self.send_key("f")
                 next_f = time.time() + 5
@@ -5186,6 +5219,28 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self._ocr_cache = None
         return True
 
+    def _leave_after_clear(self, number=None):
+        """通关结算后的退出路径：ESC 菜单「退出→确认」→ 失败走通用恢复。
+
+        2027-01-01 16:42 第 12 站（r-20270101-162652-40f3）：确认记录后
+        `_exit_instance` 因「退出」坐标点在按钮外连败三次，随后找乘务员
+        90s 无果、状态 unknown，整轮判 failed。结算界面（「挑战成功」横幅
+        淡出后只剩竞技场 HUD=instance）唯一稳定出口就是 ESC 菜单
+        「退出 → 确认」；这里固化成独立路径，退出失败时走
+        `_ensure_rail_location` 的 ESC/探索指南兜底，而不是再去空找乘务员。
+        """
+        if self._dry:
+            return False
+        if self._exit_instance():
+            return True
+        self._log("退出副本未成功，走恢复流程回到路线图")
+        try:
+            if self._ensure_rail_location():
+                return True
+        except Exception as exc:
+            logger.debug(f"leave after clear recovery failed: {exc}")
+        return self._state() == "route" or self._on_route_page()
+
     def _finish_room(self, number):
         """Both halves cleared: confirm the record, then talk to the conductor."""
         # 2026-12-11：旧版这里无条件等 15s，等的是单张模板 `rb_conductor`。
@@ -5220,7 +5275,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             # 2026-11-14 22:25 实跑：记录弹窗处理完再找乘务员，85 秒没找到
             # （人在下行线跑、镜头里没有她的信标），最后还是要退副本。
             self._log("成绩记录已确认，跳过乘务员直接退副本回路线图")
-            if not self._dry and self._exit_instance():
+            if not self._dry and self._leave_after_clear(number):
                 self._station_log.append({"station": number, "result": "done"})
                 return True
         if self._interact_conductor():
@@ -5244,7 +5299,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         # 此时覆盖弹窗已处理、通关已记录，直接退副本回路线图最安全。
         if not self._dry and state not in ("route", "settlement", "team"):
             self._log("乘务员搜索超时，退副本回路线图继续（通关已记录）")
-            if self._exit_instance():
+            if self._leave_after_clear(number):
                 self._station_log.append({"station": number, "result": "done"})
                 return True
         return False
@@ -5849,42 +5904,141 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             self.sleep(1.0)
         return False
 
-    def _exit_instance(self):
-        """Leave the instance through the radial menu.
+    # 「退出」图标相对菜单文字标签的纵向偏移（2560×1440 实拍 y1_esc 标定：
+    # 标签「退出」中心 y≈0.597，圆形图标中心 y≈0.449 → Δ=0.148）。
+    INSTANCE_EXIT_ICON_DY = 0.148
 
-        The menu may already be open, so ESC is only pressed when it is not.
-        The confirm dialog is clicked without waiting for OCR: its position is
-        fixed and a stray click on the game world is harmless.
-        """
-        clicks = self.profile.get("clicks", {})
-        for attempt in range(3):
+    def _find_label_box(self, word):
+        """在当帧 OCR 里找与 word 完全相等的短标签文本（返回第一个 Box）。"""
+        for text, box in self._texts("full"):
+            if str(text).strip().replace(" ", "") == word:
+                return box
+        return None
+
+    def _wait_for_state(self, states, seconds):
+        """逐帧轮询直到 _state() 落入 states（或超时），返回最后一次 state。"""
+        deadline = time.time() + seconds
+        state = None
+        while True:
+            try:
+                self.next_frame()
+            except Exception as exc:
+                logger.debug(f"wait_for_state next_frame failed: {exc}")
             self._ocr_cache = None
-            if not self._has("instance_menu"):
+            state = self._state()
+            if state in states:
+                return state
+            if time.time() >= deadline:
+                return state
+            self.sleep(0.5)
+
+    def _instance_exit_xy(self):
+        """ESC 菜单「退出」图标的归一化点击坐标与来源。
+
+        2027-01-01 根因：旧锚点 [0.755, 0.44] 落在「退出」按钮右侧纯黑区域
+        （实拍像素 RGB=0,0,0），三次点击全部落空。现在优先 OCR 定位「退出」
+        标签再点其正上方圆形图标；OCR 没读出时回退到当天实拍标定的
+        (0.676, 0.448)。
+        """
+        label = self._find_label_box("退出")
+        frame = self.frame
+        if frame is not None:
+            height, width = frame.shape[:2]
+        else:
+            height, width = 1440, 2560
+        if label is not None and width and height:
+            cx = (getattr(label, "x", 0) + getattr(label, "width", 0) / 2) / width
+            cy = (getattr(label, "y", 0) + getattr(label, "height", 0) / 2) / height
+            return (cx, max(0.05, cy - self.INSTANCE_EXIT_ICON_DY)), "ocr_label"
+        anchor = self.profile.get("clicks", {}).get("instance_exit", [0.676, 0.448])
+        return (float(anchor[0]), float(anchor[1])), "anchor"
+
+    def _exit_confirm_xy(self):
+        """退出确认弹窗「确认」按钮的归一化点击坐标（OCR 优先，回退锚点）。"""
+        box = self._find_label_box("确认")
+        frame = self.frame
+        if box is not None and frame is not None:
+            height, width = frame.shape[:2]
+            if width and height:
+                return (
+                    (getattr(box, "x", 0) + getattr(box, "width", 0) / 2) / width,
+                    (getattr(box, "y", 0) + getattr(box, "height", 0) / 2) / height,
+                )
+        anchor = self.profile.get("clicks", {}).get("exit_confirm", [0.604, 0.659])
+        return float(anchor[0]), float(anchor[1])
+
+    def _click_exit_confirm(self):
+        """在「是否退出轨外之境」弹窗里点「确认」，等路线图；返回是否回到路线图。"""
+        xy = self._exit_confirm_xy()
+        self._log(f"退出确认弹窗已出现，点确认 @ {xy[0]:.3f},{xy[1]:.3f}")
+        self._click_xy(xy, "exit_confirm")
+        state = self._wait_for_state({"route"}, 15.0)
+        if state == "route" or self._on_route_page():
+            self._log("已退出副本回到路线图")
+            return True
+        self._log(f"点确认后尚未回到路线图（当前界面 {state}）")
+        return False
+
+    def _exit_instance(self):
+        """Leave the instance through the ESC menu: 退出 → 确认 → 路线图.
+
+        2027-01-01 16:42 复盘（r-20270101-162652-40f3）：第 12 站通关确认记录
+        后旧实现点 [0.755, 0.44]，该点落在「退出」圆形按钮外的纯黑区域，
+        三次都没点到；菜单一直开着，后续找乘务员与状态判定全乱（unknown）。
+        现在逐段校验、按当前界面决定动作：
+          1. 只在「菜单没开」时按 ESC；已开（instance_menu / exit_confirm）
+             绝不补按 ESC，避免把菜单反而关掉；
+          2. 点「退出」优先 OCR 定位标签上方图标，回退实拍标定锚点；
+          3. 只有确认弹窗出现（exit_confirm）才点「确认」，点完等路线图；
+          4. 每轮失败按最新界面重来，三轮仍失败返回 False。
+        """
+        for attempt in range(3):
+            state = self._state()
+            if state == "route" or self._on_route_page():
+                self._log("已退出副本回到路线图")
+                return True
+            if state == "exit_confirm":
                 if self._dry:
                     return False
-                self.send_key("esc", after_sleep=2.5)
-                self.sleep(2.5)
-                self._ocr_cache = None
-            if not self._has("instance_menu"):
-                self._log("没有打开副本菜单")
-                return False
-            self._log(f"在副本内，点退出（第 {attempt + 1} 次）")
-            if not self._dry:
-                self._click_xy(clicks.get("instance_exit", [0.755, 0.44]), "instance_exit")
-            self.sleep(2.5)
-            if not self._dry:
-                self._click_xy(
-                    clicks.get("exit_confirm", [0.604, 0.659]), "exit_confirm"
+                if self._click_exit_confirm():
+                    return True
+                continue
+            if state != "instance_menu":
+                if self._dry:
+                    return False
+                self._log(f"按 ESC 打开副本菜单（当前界面 {state}）")
+                self.send_key("esc", after_sleep=1.5)
+                state = self._wait_for_state(
+                    {"instance_menu", "exit_confirm", "route"}, 4.0
                 )
-            self.sleep(3.5)
-            for _ in range(15):
-                self.next_frame()
-                self._ocr_cache = None
-                if self._state() == "route":
+                if state == "route" or self._on_route_page():
                     self._log("已退出副本回到路线图")
                     return True
-                self.sleep(1.0)
-        return self._state() == "route"
+                if state == "exit_confirm":
+                    if self._click_exit_confirm():
+                        return True
+                    continue
+                if state != "instance_menu":
+                    self._log(f"没有打开副本菜单（当前界面 {state}）")
+                    continue
+            if self._dry:
+                return False
+            xy, source = self._instance_exit_xy()
+            self._log(
+                f"在副本内，点退出（第 {attempt + 1} 次，{source} "
+                f"@ {xy[0]:.3f},{xy[1]:.3f}）"
+            )
+            self._click_xy(xy, "instance_exit")
+            state = self._wait_for_state({"exit_confirm", "route"}, 3.0)
+            if state == "route" or self._on_route_page():
+                self._log("已退出副本回到路线图")
+                return True
+            if state == "exit_confirm":
+                if self._click_exit_confirm():
+                    return True
+                continue
+            self._log(f"点退出后未出现确认弹窗（当前界面 {state}），下一轮重试")
+        return self._state() == "route" or self._on_route_page()
 
     def _open_route_via_conductor_dialog(self, seconds=12):
         """车站乘务员按 F 后的对话：推进/点选直到关卡选择页出现。
@@ -6070,6 +6224,10 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             if state == "unknown":
                 self.next_frame()
                 self.sleep(1.0)
+                continue
+            if state in ("instance_menu", "exit_confirm", "instance"):
+                if self._exit_instance():
+                    return True
                 continue
             if self._dry:
                 return False
