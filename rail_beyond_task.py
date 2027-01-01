@@ -66,7 +66,32 @@ WAVE_NUMBER_BOX = (0.132, 0.290, 0.205, 0.335)  # 波次数字，不含下方挑
 DOOR_SCAN_BOX = (0.06, 0.10, 0.98, 0.92)
 LEFT_DOOR_SCAN_BOX = (0.025, 0.20, 0.22, 0.92)
 RE_WAVE_TEXT = re.compile(r"(\d{1,2})\s*/\s*(\d{1,2})")
-RE_STATION_LINE_DOWN = re.compile(r"下\s*[行线]")
+# 行线（路线）：第 1~11 站是 上行线→下行线 两线；第 12 站「缄默环线终点站」
+# 2027-01 改版后是 上行线→中行线→下行线 三条路线（详情页提示原文「本站分为
+# 上、中、下三条路线，各路线分包计算通关用时」）。行线顺序即挑战顺序。
+STATION_LINE_UP = "上行线"
+STATION_LINE_MID = "中行线"
+STATION_LINE_DOWN = "下行线"
+STATION_LINES_TWO = (STATION_LINE_UP, STATION_LINE_DOWN)
+STATION_LINES_THREE = (STATION_LINE_UP, STATION_LINE_MID, STATION_LINE_DOWN)
+THREE_LINE_STATIONS = (12,)
+# 站名 HUD 的「行/线」常被 OCR 吞掉，只认 上/中/下 前缀。
+STATION_LINE_PREFIX = {
+    STATION_LINE_UP: "上",
+    STATION_LINE_MID: "中",
+    STATION_LINE_DOWN: "下",
+}
+RE_STATION_LINE = {
+    STATION_LINE_UP: re.compile(r"上\s*[行线]"),
+    STATION_LINE_MID: re.compile(r"中\s*[行线]"),
+    STATION_LINE_DOWN: re.compile(r"下\s*[行线]"),
+}
+# 行线在 profile clicks 里的键名后缀
+STATION_LINE_CLICK_SUFFIX = {
+    STATION_LINE_UP: "up",
+    STATION_LINE_MID: "mid",
+    STATION_LINE_DOWN: "down",
+}
 
 
 def parse_wave_text(text):
@@ -104,14 +129,39 @@ def parse_wave_text(text):
     return (done, total)
 
 
+def station_lines_for(number):
+    """某站的行线顺序（按挑战顺序）：第 12 站三线（上→中→下），其余站两线。"""
+    try:
+        n = int(number)
+    except (TypeError, ValueError):
+        n = 0
+    return STATION_LINES_THREE if n in THREE_LINE_STATIONS else STATION_LINES_TWO
+
+
+def station_line_strict_match(text, want=STATION_LINE_DOWN):
+    """严格校验：want 行线的正则命中，且文本里没有其它行线的前缀。
+
+    转场瞬间 OCR 可能只读到半截/旧帧（比如刚切下行线时还带着上一条线的
+    残影），只有整条行线名读全、且不含别条线的 上/中/下 前缀才算数。
+    """
+    if not text or want not in RE_STATION_LINE:
+        return False
+    for line, prefix in STATION_LINE_PREFIX.items():
+        if line != want and prefix in text:
+            return False
+    return bool(RE_STATION_LINE[want].search(text))
+
+
 def parse_station_line_text(text):
-    """从站名 HUD OCR 文本识别行线（行字常被 OCR 丢掉，只认上/下前缀）。"""
+    """从站名 HUD OCR 文本识别行线（行字常被 OCR 丢掉，只认上/中/下前缀）。"""
     if not text:
         return None
     if "上" in text:
-        return "上行线"
+        return STATION_LINE_UP
+    if "中" in text:
+        return STATION_LINE_MID
     if "下" in text:
-        return "下行线"
+        return STATION_LINE_DOWN
     return None
 
 
@@ -175,7 +225,6 @@ BUFF_AUTO = "自动（关键词）"
 BUFF_MODE_OFF = "不买"
 BUFF_MODE_KEYWORD = "关键词自动"
 BUFF_MODE_PLAN = "按站指定"
-BUFF_LINES = ("上行线", "下行线")
 BUFF_TIERS = ("50", "100", "200", "不限")
 
 
@@ -225,6 +274,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
     CONF_RETRY = "每站重试次数"
     CONF_TEAM_MODE = "编队方式"
     CONF_PRESET_UP = "上行线预设队伍"
+    CONF_PRESET_MID = "中行线预设队伍"
     CONF_PRESET_DOWN = "下行线预设队伍"
     CONF_DIALOG_CHOICE = "乘务员对话选择"
     CONF_DRY_RUN = "仅识别(不点击不战斗)"
@@ -255,6 +305,8 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self._seen_lines = []
         self._current_station_line = None
         self._awaiting_lower_combat = False
+        self._awaiting_line = None
+        self._station_lines = STATION_LINES_TWO
         self._setup_config()
 
     @contextmanager
@@ -336,7 +388,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 **{
                     self._line_buff_key(number, line, tier): BUFF_AUTO
                     for number in range(1, 13)
-                    for line in BUFF_LINES
+                    for line in station_lines_for(number)
                     for tier in BUFF_TIERS
                 },
                 self.CONF_MAX_STATION: 12,
@@ -346,6 +398,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 self.CONF_RETRY: 2,
                 self.CONF_TEAM_MODE: "keep",
                 self.CONF_PRESET_UP: "1",
+                self.CONF_PRESET_MID: "3",
                 self.CONF_PRESET_DOWN: "2",
                 self.CONF_DIALOG_CHOICE: DIALOG_RETURN,
                 self.CONF_DRY_RUN: True,
@@ -360,7 +413,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         line_buff_rules = {
             number: [
                 self._line_buff_key(int(number), line, tier)
-                for line in BUFF_LINES
+                for line in station_lines_for(int(number))
                 for tier in BUFF_TIERS
             ]
             for number in station_numbers
@@ -374,7 +427,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             "sub_configs": line_buff_rules,
         }
         for number in range(1, 13):
-            for line in BUFF_LINES:
+            for line in station_lines_for(number):
                 for tier in BUFF_TIERS:
                     self.config_type[self._line_buff_key(number, line, tier)] = {
                         "type": "drop_down",
@@ -395,7 +448,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 tier: [
                     self._line_buff_key(number, line, tier)
                     for number in range(1, 13)
-                    for line in BUFF_LINES
+                    for line in station_lines_for(number)
                 ]
                 for tier in BUFF_TIERS
             },
@@ -409,10 +462,10 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             "options": ["keep", "preset"],
             "sub_configs": {
                 "keep": [],
-                "preset": [self.CONF_PRESET_UP, self.CONF_PRESET_DOWN],
+                "preset": [self.CONF_PRESET_UP, self.CONF_PRESET_MID, self.CONF_PRESET_DOWN],
             },
         }
-        for key in (self.CONF_PRESET_UP, self.CONF_PRESET_DOWN):
+        for key in (self.CONF_PRESET_UP, self.CONF_PRESET_MID, self.CONF_PRESET_DOWN):
             self.config_type[key] = {"type": "drop_down", "options": ["1", "2", "3", "4", "5", "6"]}
         self.config_type[self.CONF_DIALOG_CHOICE] = {
             "type": "drop_down",
@@ -421,7 +474,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
 
         self.config_description.update(
             {
-                self.CONF_BUFF_STATIONS: "勾选要买 buff 的站号；勾选后会展开该站上行线/下行线各自的 buff 选择框。全部不勾=全程不买",
+                self.CONF_BUFF_STATIONS: "勾选要买 buff 的站号；勾选后会展开该站各条行线（普通站上/下行线，第 12 站上/中/下行线）的 buff 选择框。全部不勾=全程不买",
                 self.CONF_BUFF_PRIORITY: "逗号分隔的关键词，按优先级挑 buff；匹配卡片名称或效果文字",
                 self.CONF_BUFF_MODE: "不买=全程不进补给站；关键词自动=在上方站号里按关键词挑；按站指定=用下方方案逐站逐线指定",
                 self.CONF_BUFF_PLAN: "（已废弃）保留仅为兼容旧配置文件；请改用「购买buff的站」勾选后展开的站内下拉",
@@ -431,8 +484,9 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 self.CONF_ALLOW_OVERWRITE: "关闭时检测到「是否覆盖挑战成绩」就停下来，不覆盖已有分数（保护已拿到的印章）",
                 self.CONF_TIMEOUT: "单场战斗上限，须小于游戏内 600 秒硬时限",
                 self.CONF_RETRY: "团灭或识别失败时，同一站最多重试几次",
-                self.CONF_TEAM_MODE: "keep=沿用游戏内已配好的两队(最稳)；preset=一键套用预设队伍1-6",
+                self.CONF_TEAM_MODE: "keep=沿用游戏内已配好的队伍(最稳)；preset=一键套用预设队伍1-6",
                 self.CONF_PRESET_UP: "preset 模式下，上行线套用第几套预设队伍（游戏内共 1-6 套）",
+                self.CONF_PRESET_MID: "preset 模式下，中行线套用第几套预设队伍（仅第 12 站三线生效）",
                 self.CONF_PRESET_DOWN: "preset 模式下，下行线套用第几套预设队伍（游戏内共 1-6 套）",
                 self.CONF_DIALOG_CHOICE: "打完一站后和乘务员对话时选什么：退出到路线图=回到站点列表由脚本挑下一个未通关站（推荐）；下一关=直接继续",
                 self.CONF_DRY_RUN: "开启时只截图/OCR/写报告，不点击、不买 buff、不进战斗；界面标定完成后关闭",
@@ -440,7 +494,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                     self._line_buff_key(n, line, tier):
                         f"第 {n} 站 {line}（{tier} 档）：不买=跳过；自动（关键词）=按上方优先级挑；其余=精确指定该 buff"
                     for n in range(1, 13)
-                    for line in BUFF_LINES
+                    for line in station_lines_for(n)
                     for tier in BUFF_TIERS
                 },
             }
@@ -650,16 +704,17 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             return []
         return boxes or []
 
-    def _read_station_line(self, strict=False):
-        """读取左上站名 HUD 的行线（上行线/下行线）。
+    def _read_station_line(self, strict=False, want=None):
+        """读取左上站名 HUD 的行线（上行线/中行线/下行线）。
 
-        strict=True 时使用官方同款校验：文本含「上」或未出现「下 + 行/线」
-        一律不当成下行线，避免转场瞬间单帧 OCR 误判。
+        strict=True 时只认 want 指定的那条行线（默认下行线，保持官方旧口径）：
+        目标行线正则命中且文本里没有其它行线的前缀，避免转场瞬间单帧 OCR 误判。
         """
         boxes = self._ocr_region(STATION_TITLE_BOX, "station_title")
         text = "".join(str(getattr(box, "name", "")) for box in boxes)
-        if strict and ("上" in text or not RE_STATION_LINE_DOWN.search(text)):
-            return None
+        if strict:
+            target = want or STATION_LINE_DOWN
+            return target if station_line_strict_match(text, target) else None
         return parse_station_line_text(text)
 
     def _feature(self, name, anchored=True):
@@ -722,6 +777,23 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             return self._click_xy(fallback_xy, tag)
         self._log(f"找不到 {name} 的可点击位置")
         return False
+
+    def _line_click(self, pattern, line, number=None):
+        """按行线取点击坐标：优先站专属键（如 supply_entry_mid_12），其次通用键。
+
+        pattern 里用 `{line}` 占位，line 是 上行线/中行线/下行线，对应
+        profile.clicks 的 up/mid/down 后缀。没有标定时返回 None。
+        """
+        suffix = STATION_LINE_CLICK_SUFFIX.get(line)
+        if not suffix:
+            return None
+        clicks = self.profile.get("clicks", {})
+        key = pattern.format(line=suffix)
+        if number is not None:
+            specific = clicks.get(f"{key}_{int(number)}")
+            if specific:
+                return specific
+        return clicks.get(key)
 
     # ---------------------------------------------------------------- combat
     # 官方 CombatCheck 的战斗判据在轨外之境上会系统性漏掉 boss，但状态机
@@ -1056,11 +1128,17 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         `load_chars()` 并把 `_in_combat` 置位；后续每轮仍由官方
         `_check_active_combat` 复核，血条消失就会被 `reset_to_false()` 收回。
         """
-        # 半场切换监视（复用官方 TracklessRealmTask.in_combat）：限时环线
-        # 上半场交战时每 0.3s 用严格 OCR 看一眼站名 HUD；发现「下行线」
-        # 先等 0.3s 取新帧复核，确认后按正常路径结束旧战斗，交给外层
-        # 重置队伍并重新识别。必须在通用战斗判定之前检查。
+        # 半场切换监视（复用官方 TracklessRealmTask.in_combat，扩成多条行线）：
+        # 当前半场交战时每 0.3s 用严格 OCR 看一眼站名 HUD；发现「下一条行线」
+        # （普通站是下行线；第 12 站三线先中行线再下行线）先等 0.3s 取新帧复核，
+        # 确认后按正常路径结束旧战斗，交给外层重置队伍并重新识别。
+        # 必须在通用战斗判定之前检查。
         if self._watch_line_switch and not self._lower_handoff:
+            want = (
+                self._watch_line_switch
+                if isinstance(self._watch_line_switch, str)
+                else STATION_LINE_DOWN
+            )
             now = time.time()
             if (
                 not self._line_watch_busy
@@ -1069,16 +1147,16 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                 self._line_poll_at = now
                 self._line_watch_busy = True
                 try:
-                    if self._read_station_line(strict=True) == "下行线":
+                    if self._read_station_line(strict=True, want=want) == want:
                         # 候选出现时先暂停旧出招，再用新画面复核，避免单帧误判。
                         self.sleep(0.3)
                         self.next_frame()
                         self._ocr_cache = None
-                        candidate = self._read_station_line(strict=True) == "下行线"
+                        candidate = self._read_station_line(strict=True, want=want) == want
                         self._line_poll_at = time.time()
                         self._lower_handoff = candidate
                         if candidate:
-                            self._log("检测到下行线，结束上半场旧战斗并准备重新识别队伍")
+                            self._log(f"检测到{want}，结束上半场旧战斗并准备重新识别队伍")
                 except Exception as exc:
                     logger.debug(f"line switch watch failed: {exc}")
                 finally:
@@ -1086,7 +1164,12 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         if self._lower_handoff:
             # 抛出官方 NotInCombatException，让 combat_once 走正常收尾路径，
             # 先保留旧角色供 combat_end 清理。
-            self.raise_not_in_combat("检测到下行线，结束旧战斗并重新识别队伍")
+            handoff = (
+                self._watch_line_switch
+                if isinstance(self._watch_line_switch, str)
+                else STATION_LINE_DOWN
+            )
+            self.raise_not_in_combat(f"检测到{handoff}，结束旧战斗并重新识别队伍")
         try:
             value = super().in_combat()
         except Exception as exc:
@@ -1900,32 +1983,140 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self.sleep(float(self.profile["timings"].get("screen_transition", 1.2)))
         self._evidence("character_picker_open")
 
-    def _apply_preset(self, slot_xy, preset_number):
-        clicks = self.profile.get("clicks", {})
-        if slot_xy:
-            self._click_xy(slot_xy, f"select_line_for_preset_{preset_number}")
-        self._click_feature("preset_tab", clicks.get("preset_tab"), "preset_tab")
-        self.sleep(float(self.profile["timings"].get("click_settle", 0.35)))
-        key = f"preset_team_{preset_number}"
-        self._click_feature(key, clicks.get(key), key)
-        self.sleep(float(self.profile["timings"].get("screen_transition", 1.2)))
+    def _open_line_picker(self, line, number=None):
+        """点该行线的角色槽，打开左侧「角色列表 / 预设编队」选人面板。
 
-    def _setup_teams(self):
+        2027-01-01 实测（第 12 站三线详情页）：点行内角色头像/空槽才会展开
+        左侧选人面板；底部「角色」按钮现在进的是角色养成页，不是选人面板；
+        行线右侧的「+」框是异境补给站入口（不是选人）。
+        """
+        slot = self._line_click("team_{line}_slot", line, number)
+        if not slot:
+            self._log(f"{line}: 没有标定角色槽位坐标，打不开选人面板")
+            return False
+        self._click_xy(slot, f"open_line_picker_{line}")
+        for _ in range(10):
+            self.sleep(0.5)
+            self._ocr_cache = None
+            if self._has("character_picker"):
+                return True
+        return False
+
+    def _preset_enabled_near(self, label_box):
+        """「已启用」标签是否出现在 队伍N 标签同一行（该预设已真正启用）。"""
+        if label_box is None:
+            return False
+        cy = getattr(label_box, "y", 0) + getattr(label_box, "height", 0) / 2.0
+        for text, box in self._texts("full"):
+            if "已启用" not in str(text):
+                continue
+            by = getattr(box, "y", 0) + getattr(box, "height", 0) / 2.0
+            if abs(by - cy) <= 60:
+                return True
+        return False
+
+    def _locate_preset_text(self, target):
+        """在当前预设列表里找 队伍N：先往下滚到底找，再往上滚回顶部找。
+
+        2027-01-01 实跑教训：原来 ±5 交替滚动等于原地来回，一屏只露 3~4 套
+        时永远看不到底部的队伍5/6（「队伍6 没找到」）。现在单向扫到底。
+        """
+        box = self._find_text(target)
+        if box is not None:
+            return box
+        for _ in range(4):  # 往下翻到底（-6 ×4 足够从顶滚到底）
+            self.scroll_relative(0.16, 0.45, -6)
+            self.sleep(0.5)
+            self._ocr_cache = None
+            box = self._find_text(target)
+            if box is not None:
+                return box
+        for _ in range(8):  # 再往上翻回顶部
+            self.scroll_relative(0.16, 0.45, 6)
+            self.sleep(0.5)
+            self._ocr_cache = None
+            box = self._find_text(target)
+            if box is not None:
+                return box
+        return None
+
+    def _pick_preset_in_panel(self, preset_number):
+        """选人面板已开：切「预设编队」页签 → 找到并点击「队伍N」。
+
+        游戏内共 6 套预设，列表一屏只露 3~4 套，目标不在屏内就滚动找。
+        2027-01-01 实测：有的预设第一下只出现白框（聚焦）不生效，再点一下
+        才出现「已启用」；而且点完列表会滑动一格把该卡移出视野。所以点完
+        必须验证「已启用」出现在同一行，没有就重新定位再点。
+        """
+        clicks = self.profile.get("clicks", {})
+        self._click_feature("preset_tab", clicks.get("preset_tab"), "preset_tab")
+        self.sleep(0.8)
+        self._ocr_cache = None
+        target = f"队伍{int(preset_number)}"
+        for attempt in range(4):
+            box = self._locate_preset_text(target)
+            if box is None:
+                self._log(f"预设 {target}: 上下翻遍列表都没找到")
+                return False
+            self.click_box(box, after_sleep=0.8, move=True)
+            self._ocr_cache = None
+            if self._preset_enabled_near(box):
+                return True
+            self._log(f"预设 {target}: 点击后未见「已启用」，重新定位后再点")
+            self.sleep(0.3)
+            self._ocr_cache = None
+            again = self._find_text(target)
+            if again is not None:
+                # 目标还在原位：直接再点一次（不滚动）
+                self.click_box(again, after_sleep=0.8, move=True)
+                self._ocr_cache = None
+                if self._preset_enabled_near(again):
+                    return True
+        return False
+
+    def _setup_teams(self, number=None):
         mode = str(self._conf(self.CONF_TEAM_MODE, "keep") or "keep").strip()
         if mode not in ("keep", "preset"):
             logger.warning(f"[轨外之境] 未知编队方式 {mode!r}，按 keep 处理")
             mode = "keep"
+        lines = tuple(station_lines_for(number)) if number else STATION_LINES_TWO
         if mode == "keep":
-            self._log("编队方式=keep：沿用游戏内已配好的上行线/下行线各 4 人")
+            self._log(f"编队方式=keep：沿用游戏内已配好的{'/'.join(lines)}各 4 人")
             return
-        clicks = self.profile.get("clicks", {})
-        self._open_character_picker()
-        n_up = int(self._conf(self.CONF_PRESET_UP, 1) or 1)
-        n_down = int(self._conf(self.CONF_PRESET_DOWN, 2) or 2)
-        self._log(f"编队方式=preset：上行线套用队伍{n_up}，下行线套用队伍{n_down}")
-        self._apply_preset(clicks.get("team_up_empty"), n_up)
-        self._apply_preset(clicks.get("team_down_empty"), n_down)
+        presets = {
+            STATION_LINE_UP: int(self._conf(self.CONF_PRESET_UP, 1) or 1),
+            STATION_LINE_DOWN: int(self._conf(self.CONF_PRESET_DOWN, 2) or 2),
+        }
+        if STATION_LINE_MID in lines:
+            presets[STATION_LINE_MID] = int(self._conf(self.CONF_PRESET_MID, 3) or 3)
+        self._log(
+            "编队方式=preset："
+            + "，".join(f"{line}套用队伍{presets[line]}" for line in lines)
+        )
+        failed = []
+        for line in lines:
+            if not self._open_line_picker(line, number):
+                self._log(f"{line}: 选人面板没有打开，跳过预设")
+                failed.append(line)
+                continue
+            if not self._pick_preset_in_panel(presets[line]):
+                self._log(f"{line}: 预设编队里没找到 队伍{presets[line]}")
+                failed.append(line)
+                continue
+            self._log(f"{line}: 已套用预设 队伍{presets[line]}")
         self._evidence("team_configured")
+        if failed:
+            # 有行线没套上就开打必错（2027-01-01 16:08 实跑：上行线全员被
+            # 中行线队伍4 抽空）。宁可中止交给编排重试。
+            raise RuntimeError(
+                f"第 {number} 站预设编队套用失败: {','.join(failed)}"
+            )
+        # 2027-01-01 实测：选人面板里按 ESC 会把刚套好的编队**整页放弃**
+        # （退出详情页重进后回到旧配置，三行都会被还原）。所以这里绝不能
+        # 按 ESC。面板保持打开即可 —— 下一步 _buy_buffs 第一次点行线「+」
+        # 槽时会连带关掉面板并打开补给站（已实测）；买完关店又回到详情页。
+        self._ocr_cache = None
+        self._log("预设套用完毕（不按 ESC：ESC 会丢弃编队草稿）")
 
     # ------------------------------------------------------------------ buffs
 
@@ -1945,7 +2136,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             return {}
         fallback = self._buff_priority() or [""]
         choices = {}
-        for line in BUFF_LINES:
+        for line in station_lines_for(number):
             tier = str(self._conf(self.CONF_BUFF_TIER, "100") or "100")
             label = str(
                 self._conf(self._line_buff_key(number, line, tier), BUFF_AUTO) or BUFF_AUTO
@@ -2087,9 +2278,11 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         for attempt in range(2):
             # The + slot is only present on the detail page. If a previous
             # screen is still animating, wait for it instead of mis-clicking.
+            # 预设编队后选人面板保持打开（不按 ESC，否则丢草稿），此时 _state()
+            # 是 character_picker 而不是 team，也要放行去点「+」槽。
             for _ in range(8):
                 self._ocr_cache = None
-                if self._state() == "team" or self._has("supply"):
+                if self._state() in ("team", "character_picker") or self._has("supply"):
                     break
                 self.sleep(0.5)
                 self.next_frame()
@@ -2117,15 +2310,16 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self._log(f"第 {number} 站进入异境补给站（按站内配置）")
         close_xy = clicks.get("shop_close", [0.955, 0.058])
         transition = float(timings.get("screen_transition", 1.2))
-        for line in BUFF_LINES:
+        for line in station_lines_for(number):
             choice = choices.get(line)
             if choice is None:
                 self._log(f"{line}: 按配置不买")
                 continue
             words, price_override, active = choice
-            entry = clicks.get(
-                "supply_entry_up" if line == "上行线" else "supply_entry_down"
-            )
+            entry = self._line_click("supply_entry_{line}", line, number)
+            if not entry:
+                self._log(f"{line}: 没有标定 + 槽位坐标，跳过该线")
+                continue
             if not self._open_supply_for_line(line, entry, clicks, timings):
                 self._log(f"{line}: 补给站打开失败，跳过该线")
                 continue
@@ -2660,18 +2854,38 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         """解析怪物波次 HUD 的 (当前, 总数)；读不到返回 None。"""
         return self._read_wave_sample()[0]
 
-    def _station_cleared_allowed(self):
-        """官方同款清站半场门槛：上行线没打完 / 等下行线转场时不许判清站。
+    def _next_station_line(self, current=None):
+        """当前行线的下一条（按本站行线顺序）；current 未知时退回最后一条（旧口径）。
 
+        普通站两线：上行线→下行线；第 12 站三线：上行线→中行线→下行线。
+        已经是最后一条（下行线）时返回 None。
+        """
+        lines = tuple(getattr(self, "_station_lines", None) or STATION_LINES_TWO)
+        if not current:
+            return lines[-1]
+        try:
+            idx = lines.index(current)
+        except ValueError:
+            return lines[-1]
+        return lines[idx + 1] if idx + 1 < len(lines) else None
+
+    def _station_cleared_allowed(self):
+        """官方同款清站半场门槛：还有行线没打完 / 等下一行线转场时不许判清站。
+
+        普通站（1~11）是 上行线→下行线 两线；第 12 站改版后是
+        上行线→中行线→下行线 三条路线（`_station_lines`）。
         若全程没读到过站名 HUD（`_seen_lines` 为空），退回旧的波次+脱战判据，
         不让 OCR 标定差异把任务卡死在站内。
         """
         if getattr(self, "_awaiting_lower_combat", False):
             return False
-        if getattr(self, "_current_station_line", None) == "上行线":
+        lines = tuple(getattr(self, "_station_lines", None) or STATION_LINES_TWO)
+        last = lines[-1]
+        current = getattr(self, "_current_station_line", None)
+        if current and current != last:
             return False
         seen = getattr(self, "_seen_lines", []) or []
-        if seen and "上行线" in seen and "下行线" not in seen:
+        if seen and last not in seen and any(line in seen for line in lines[:-1]):
             return False
         return True
 
@@ -3453,10 +3667,13 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self._half_combat_seen = False
         self._wave_quiet_since = None
         # 半场状态（复用官方 TracklessRealmTask）：记录见过的行线，防止上行线
-        # 未清完 / 正在切入下行线时被波次 HUD 误判为清站。
+        # 未清完 / 正在切入下一行线时被波次 HUD 误判为清站。
+        # 第 12 站改版后是 三条路线（上→中→下），其余站两线（上→下）。
+        self._station_lines = tuple(station_lines_for(number))
         self._seen_lines = []
         self._current_station_line = None
         self._awaiting_lower_combat = False
+        self._awaiting_line = None
         self._watch_line_switch = False
         self._lower_handoff = False
         self._line_poll_at = 0.0
@@ -3482,15 +3699,19 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             if self._has("defeat"):
                 self._log("出现「挑战失败」")
                 return TeamSurvivalStatus.WIPED
-            # 站名 HUD 行线：等待下行线期间严格校验，避免转场旧帧误判。
-            line = self._read_station_line(strict=self._awaiting_lower_combat)
+            # 站名 HUD 行线：等待下一条行线确认期间严格校验，避免转场旧帧误判。
+            line = self._read_station_line(
+                strict=self._awaiting_lower_combat,
+                want=self._awaiting_line if self._awaiting_lower_combat else None,
+            )
             if self._awaiting_lower_combat:
-                if line != "下行线":
+                if line != self._awaiting_line:
                     self.sleep(0.5)
                     self.next_frame()
                     self._ocr_cache = None
                     continue
                 self._awaiting_lower_combat = False
+                self._awaiting_line = None
             if line:
                 self._current_station_line = line
                 if line not in self._seen_lines:
@@ -3541,10 +3762,12 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                     # `combat_detect`；那一次若刚好怪在视野外，就会 UNCERTAIN
                     # 然后被 `_recover_or_end_combat` 判脱战。所以上限给足，
                     # 让结束由官方判据决定，而不是我们的计时器。
-                    # 上半场交战时开启半场切换监视：官方式 OCR 站名 HUD，
-                    # 确认切入下行线后由 in_combat 抛出 NotInCombatException，
-                    # 让 combat_once 正常收尾并重置队伍。
-                    self._watch_line_switch = "下行线" not in self._seen_lines
+                    # 交战时开启行线切换监视：OCR 站名 HUD，确认切入下一条行线
+                    # （普通站=下行线；第 12 站三线=先中行线、再下行线）后由
+                    # in_combat 抛出 NotInCombatException，让 combat_once 正常
+                    # 收尾并重置队伍。
+                    watch_line = self._next_station_line(self._current_station_line)
+                    self._watch_line_switch = watch_line or False
                     self._line_poll_at = 0.0
                     self._lower_handoff = False
                     try:
@@ -3585,16 +3808,18 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
                         lowered = bool(self._lower_handoff)
                         self._lower_handoff = False
                     if lowered:
-                        # 官方 _fight_station_line：结束上半场后重置战斗状态，
-                        # 等严格 OCR 确认进入下行线再重新识别队伍开打。
+                        # 官方 _fight_station_line：结束当前半场后重置战斗状态，
+                        # 等严格 OCR 确认进入下一条行线再重新识别队伍开打。
                         self._reset_combat_session()
-                        if "下行线" not in self._seen_lines:
-                            self._seen_lines.append("下行线")
-                        self._current_station_line = "下行线"
+                        handed = watch_line or STATION_LINE_DOWN
+                        if handed not in self._seen_lines:
+                            self._seen_lines.append(handed)
+                        self._current_station_line = handed
                         self._awaiting_lower_combat = True
+                        self._awaiting_line = handed
                         self._half_combat_seen = False
                         self._wave_quiet_since = None
-                        self._log("进入半场: 下行线（结束上半场战斗并重新识别队伍）")
+                        self._log(f"进入半场: {handed}（结束上半场战斗并重新识别队伍）")
                         self.sleep(1.0)
                         self.next_frame()
                         self._ocr_cache = None
@@ -5039,7 +5264,7 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             self._select_station(number)
         self._handle_overwrite_dialog()
         if self._state() == "team":
-            self._setup_teams()
+            self._setup_teams(number)
         self._buy_buffs(number)
         self._start_challenge()
 
