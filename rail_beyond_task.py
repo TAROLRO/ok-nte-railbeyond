@@ -5610,6 +5610,82 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
         self._ocr_cache = None
         return not self._phone_menu_open()
 
+    def _click_box_center(self, box, tag):
+        """OCR 框中心归一化点击（move=True：UE 悬停组件必须先收到移动事件）。
+
+        与 ``click_box`` 等价，但不依赖 ok-script Box 的
+        ``relative_with_variance``，离线桩也能驱动。
+        """
+        frame = getattr(self, "frame", None)
+        h = frame.shape[0] if frame is not None else 1440
+        w = frame.shape[1] if frame is not None else 2560
+        cx = (box.x + box.width / 2.0) / w
+        cy = (box.y + box.height / 2.0) / h
+        return self._click_xy([cx, cy], tag)
+
+    RAIL_DETAIL_MARKERS = ("剩余时间", "可能获得", "已通关")
+
+    def _rail_teleport_from_detail(self):
+        """环期 2027-01 改版：环线行「前往」改为打开线路详情面板，要再点
+        面板底部「传送」大按钮才会传送到路线图；旧版 UI 点行「前往」直接
+        传送（2026-12 及以前实测）。这里兼容两代 UI：
+
+        - 6s 内出现详情面板（RAIL_DETAIL_MARKERS 任一在场）→ OCR 定位
+          「传送」点击；漏读回退 ``profile.clicks.rail_detail_teleport``。
+        - 面板未出现且仍在环线行列表 → 重点一次最下方的「前往」再等 6s
+          （2027-01-01 实机出现过行「前往」首次点击无响应）。
+        - 仍无面板返回 False，调用方走旧 UI 的 传送/确认 兜底。
+
+        实测（2027-01-01 22:3x 探针）：行「前往」→ 详情面板（缄默环线
+        已通关 11/12、剩余时间 6天6时37分、「传送」OCR 中心
+        (0.8588, 0.8916)）→ 点「传送」→ 落在路线图（全日路线/特别路线
+        站序列表，route 关键词可直接命中）。
+        """
+        clicks = self.profile.get("clicks", {})
+        frame = getattr(self, "frame", None)
+        frame_w = frame.shape[1] if frame is not None else 2560
+        for attempt in range(2):
+            if attempt > 0:
+                self._ocr_cache = None
+                texts = self._texts("full")
+                gotos = [b for t, b in texts if "前往" in t]
+                rows = [t for t, _ in texts if "环线" in t]
+                if not gotos or not rows:
+                    return False
+                self._log("详情面板未出现，重试一次环线行「前往」")
+                if not self._dry:
+                    target = max(gotos, key=lambda b: b.y + b.height / 2)
+                    self._click_box_center(target, "rail_row_goto_retry")
+            for _ in range(6):
+                self.next_frame()
+                self._ocr_cache = None
+                texts = self._texts("full")
+                # 详情面板标记必须落在右侧面板区（x>0.6）：副本 HUD 的挑战
+                # 倒计时也叫「剩余时间」，位置在左侧，不能算面板标记。
+                detail = any(
+                    m in t and (b.x + b.width / 2.0) / frame_w > 0.6
+                    for t, b in texts
+                    for m in self.RAIL_DETAIL_MARKERS
+                )
+                if not detail:
+                    self.sleep(1.0)
+                    continue
+                tp = next((b for t, b in texts if "传送" in t), None)
+                if self._dry:
+                    return True
+                if tp is not None:
+                    self._log("线路详情面板已打开，点「传送」进路线图")
+                    self._click_box_center(tp, "rail_detail_teleport_ocr")
+                else:
+                    self._log("详情面板已打开（传送 OCR 漏读），用锚点点「传送」")
+                    self._click_xy(
+                        clicks.get("rail_detail_teleport", [0.859, 0.892]),
+                        "rail_detail_teleport",
+                    )
+                self._ocr_cache = None
+                return True
+        return False
+
     def _open_rail_via_guide(self):
         """Reach the rail-beyond map through the Exploration Guide.
 
@@ -5791,8 +5867,12 @@ class RailBeyondTask(NTEOneTimeTask, BaseCombatTask):
             self._log(f"点击{want_line}环线的「前往」")
             self.click_box(goto, after_sleep=2.0)
         self._ocr_cache = None
-        # 可能有确认弹窗（传送/确认），有就点掉。
-        self._click_text("传送") or self._click_text("确认")
+        # 2027-01 环期改版：行「前往」不再直接传送，而是打开线路详情面板
+        # （右侧「已通关 11/12 / 印鉴收集 / 剩余时间 / 可能获得」卡片 +
+        # 底部「传送」大按钮），必须再点一次「传送」才进路线图。兼容旧 UI：
+        # 面板没出现时保持旧行为（找 传送/确认 弹窗点掉）。
+        if not self._rail_teleport_from_detail():
+            self._click_text("传送") or self._click_text("确认")
 
         # 传送到车站后复用乘务员流程回路线图。
         for _ in range(30):
